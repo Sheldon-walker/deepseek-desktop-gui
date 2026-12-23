@@ -395,6 +395,12 @@ class WebView:
             return
         _ComInterface(self._webview)._method(3, HRESULT, [wintypes.LPCWSTR], html)
 
+    def navigate(self, url: str) -> None:
+        """导航到真实 URL（ICoreWebView2::Navigate，接口方法序号 2）。"""
+        if self._webview is None:
+            return
+        _ComInterface(self._webview)._method(2, HRESULT, [wintypes.LPCWSTR], str(url))
+
     def post_json(self, json_str: str) -> None:
         if self._webview is None:
             return

@@ -113,6 +113,18 @@ class Config:
     show_reasoning: bool = True           # CLI/界面是否展示思考过程
     save_history: bool = True             # 是否把对话存成本地 json
     rich_layout_default: bool = False     # 文件解析默认是否勾选「含图表识别」
+    mermaid_enabled: bool = True          # 对话区是否把 mermaid 代码块渲染成图表（默认开启）
+    # ---------- Python 绘图 ----------
+    py_plot_enabled: bool = True          # 是否允许模型调用 python_plot 画静态图（默认开）
+    viser_enabled: bool = False           # 是否开放 python_viser 交互几何视图；点输入栏「演示」开启
+    py_plot_timeout: float = 12.0         # 单次绘图代码的执行上限（秒）
+    # ---------- ModLens 识图桥接 ----------
+    modlens_enabled: bool = True          # 是否启用 ModLens（纯文本模型外挂视觉），默认开
+    modlens_force: bool = False           # 强制所有模型都走 ModLens（覆盖原生 vision 通道）
+    modlens_backend: str = "deepseek"     # 视觉后端：deepseek（复用当前 Key）/ openai（自定义端点）
+    modlens_openai_base_url: str = ""     # OpenAI 兼容视觉端点 baseUrl
+    modlens_openai_api_key: str = ""      # OpenAI 兼容视觉端点 apiKey
+    modlens_openai_model: str = ""        # OpenAI 兼容视觉模型名（如 qwen3-vl-plus）
     tts_voice: str = DEFAULT_TTS_VOICE    # 朗读音色：stella（女）/ tide（男）
     auto_read: bool = False               # 新回答生成完自动朗读（默认关）
     theme: str = "light"                  # 界面主题：light / dark
@@ -202,6 +214,19 @@ class Config:
         self.stop_words = [str(w).strip() for w in self.stop_words if str(w).strip()][:16]
         if self.tts_voice not in TTS_VOICES:
             self.tts_voice = DEFAULT_TTS_VOICE
+        self.mermaid_enabled = bool(self.mermaid_enabled)
+        self.py_plot_enabled = bool(self.py_plot_enabled)
+        try:
+            self.py_plot_timeout = max(2.0, min(60.0, float(self.py_plot_timeout)))
+        except (TypeError, ValueError):
+            self.py_plot_timeout = 12.0
+        self.modlens_enabled = bool(self.modlens_enabled)
+        self.modlens_force = bool(self.modlens_force)
+        if self.modlens_backend not in ("deepseek", "openai"):
+            self.modlens_backend = "deepseek"
+        self.modlens_openai_base_url = (self.modlens_openai_base_url or "").strip().rstrip("/")
+        self.modlens_openai_api_key = (self.modlens_openai_api_key or "").strip()
+        self.modlens_openai_model = (self.modlens_openai_model or "").strip()
         if self.theme not in ("light", "dark"):
             self.theme = "light"
         if self.ui not in ("web", "tk"):
@@ -252,6 +277,7 @@ class Config:
             self.chat_font_name = Path(self.chat_font_name).name[:80]
         if self.chat_font_family == "custom" and not self.chat_font_name:
             self.chat_font_family = ""
+        self.viser_enabled = bool(self.viser_enabled)
 
     def to_dict(self, *, mask_key: bool = False) -> dict[str, Any]:
         data = {f.name: getattr(self, f.name) for f in fields(self)}

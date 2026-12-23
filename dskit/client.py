@@ -90,6 +90,8 @@ class ChatStream:
         self.citations: list[dict] = []
         self.tool_calls: list[ToolCallInfo] = []
         self.server_tool_calls: list[dict] = []   # 原样回传给下轮请求
+        # 本地函数工具（python_plot）的调用：OpenAI 风格，需要拼回 role=tool 再请求
+        self.local_tool_calls: list[dict] = []
         self.finish_reason: str = ""
         self.first_token_ms: int | None = None
         self.error: DSException | None = None
@@ -156,6 +158,8 @@ class ChatStream:
                     if delta.get("server_tool_calls"):
                         for info in self._absorb_tool_calls(delta["server_tool_calls"]):
                             yield Event("tool", info)
+                    if delta.get("tool_calls"):
+                        self._absorb_local_tool_calls(delta["tool_calls"])
                     if delta.get("annotations"):
                         for cite in self._absorb_citations(delta["annotations"]):
                             yield Event("citation", cite)
@@ -210,6 +214,30 @@ class ChatStream:
                 fresh.append(info)
         return fresh
 
+    def _absorb_local_tool_calls(self, deltas: list[dict]) -> None:
+        """累积 OpenAI 风格 tool_calls：按 index 合并，arguments 是分片字符串。"""
+        for delta in deltas:
+            if not isinstance(delta, dict):
+                continue
+            try:
+                idx = int(delta.get("index") or 0)
+            except (TypeError, ValueError):
+                idx = 0
+            while len(self.local_tool_calls) <= idx:
+                self.local_tool_calls.append(
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+                )
+            item = self.local_tool_calls[idx]
+            if delta.get("id"):
+                item["id"] = str(delta["id"])
+            fn = delta.get("function") or {}
+            name = fn.get("name")
+            if name and not item["function"]["name"]:
+                item["function"]["name"] = str(name)
+            args = fn.get("arguments")
+            if args:
+                item["function"]["arguments"] += str(args)
+
     def _absorb_citations(self, annos: list[dict]) -> list[dict]:
         fresh: list[dict] = []
         for anno in annos:
@@ -243,6 +271,18 @@ class ChatStream:
             msg["reasoning_content"] = self.reasoning
         if self.server_tool_calls:
             msg["server_tool_calls"] = self.server_tool_calls
+        if self.local_tool_calls:
+            msg["tool_calls"] = [
+                {
+                    "id": c.get("id") or f"call_{i}",
+                    "type": "function",
+                    "function": {
+                        "name": (c.get("function") or {}).get("name", ""),
+                        "arguments": (c.get("function") or {}).get("arguments", "") or "{}",
+                    },
+                }
+                for i, c in enumerate(self.local_tool_calls)
+            ]
         if self.citations:
             msg["annotations"] = self.citations
         return msg
@@ -398,6 +438,7 @@ class DeepSeekClient:
         max_tokens: int | None = None,
         stream: bool = True,
         temperature: float | None = None,
+        local_tools: list[dict] | None = None,
     ) -> dict:
         cfg = self.cfg
         think = cfg.thinking if thinking is None else thinking
@@ -440,6 +481,10 @@ class DeepSeekClient:
             tools.append({"type": "deepseek_web_search"})
         if read:
             tools.append({"type": "deepseek_read_url"})
+        # 本地函数工具（python_plot）：客户端执行，结果以 role=tool 回传
+        for spec in local_tools or []:
+            if isinstance(spec, dict):
+                tools.append(spec)
         if tools:
             payload["tools"] = tools
         return payload

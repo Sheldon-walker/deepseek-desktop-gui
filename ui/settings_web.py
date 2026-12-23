@@ -11,7 +11,7 @@ import json
 import threading
 import tkinter as tk
 import webbrowser
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 
 import customtkinter as ctk
 
@@ -51,7 +51,6 @@ class SettingsWindow(ctk.CTkToplevel):
         self._testing = False
         self._checking_update = False
         self._update_info = _LAST_UPDATE or updater.UpdateInfo(current=APP_VERSION)
-        self._pending_font_removals: list[str] = []
         self._saved = False
 
         self.geometry(self._center(WIDTH, HEIGHT))
@@ -157,6 +156,15 @@ class SettingsWindow(ctk.CTkToplevel):
             "api_key": cfg.api_key,
             "base_url": cfg.base_url,
             "theme": cfg.theme,
+            "mermaid_enabled": cfg.mermaid_enabled,
+            "py_plot_enabled": cfg.py_plot_enabled,
+            "viser_enabled": cfg.viser_enabled,
+            "modlens_enabled": cfg.modlens_enabled,
+            "modlens_force": cfg.modlens_force,
+            "modlens_backend": cfg.modlens_backend,
+            "modlens_openai_base_url": cfg.modlens_openai_base_url,
+            "modlens_openai_api_key": cfg.modlens_openai_api_key,
+            "modlens_openai_model": cfg.modlens_openai_model,
             "thinking": cfg.thinking,
             "web_search": cfg.web_search,
             "read_url": cfg.read_url,
@@ -184,9 +192,10 @@ class SettingsWindow(ctk.CTkToplevel):
             "chat_pad_x": cfg.chat_pad_x,
             "chat_line_height": cfg.chat_line_height,
             "chat_font_size": cfg.chat_font_size,
-            "chat_font_family": cfg.chat_font_family,
-            "chat_font_name": cfg.chat_font_name,
+            # 自定义字体上传已下线；历史上存过 "custom" 的，回落到系统默认
+            "chat_font_family": "" if cfg.chat_font_family == fonts.CUSTOM_KEY else cfg.chat_font_family,
             "font_presets": fonts.presets_for_ui(),
+            # 只给预览用的 font-family 映射（自定义字体上传已下线，不含 custom）
             "font_css": {k: fonts.family_css(k) for k, _l, _c in fonts.FONT_PRESETS},
         }
 
@@ -202,8 +211,6 @@ class SettingsWindow(ctk.CTkToplevel):
             for payload in pending:
                 self._post(payload["type"], payload.get("data"))
             self._post("init", self._payload())
-            # 已导入的自定义字体注入本页，预览区能真实渲染
-            self._preview_font_face()
             # 恢复上次检查的状态文案与按钮，避免只显示版本号却显示「点检查更新」
             if _LAST_UPDATE is not None:
                 self._post("upd_result", _LAST_UPDATE.to_dict())
@@ -219,56 +226,24 @@ class SettingsWindow(ctk.CTkToplevel):
         elif kind == "open_release":
             repo = updater.effective_repo(self.cfg.update_repo)
             self._open_url(self._update_info.html_url or releases_page_url(repo))
-        elif kind == "pick_font":
-            # after(0) 让 WebView2 消息回调先返回，避免原生文件对话框重入消息循环
-            self.after(0, self._pick_font)
-        elif kind == "remove_font":
-            self._remove_font()
         elif kind == "close":
             self._close()
-
-    # ---------- 阅读排版：字体导入 ----------
-    def _preview_font_face(self) -> None:
-        """把自定义字体的 @font-face 注入设置页，供预览区真实渲染。"""
-        from pathlib import Path
-        name = str(getattr(self.cfg, "chat_font_name", "") or "")
-        css = ""
-        if name and Path(name).name == name:
-            css, _ = fonts.font_face_rules(name)
-        self._post("font_face", css)
-
-    def _pick_font(self) -> None:
-        path = filedialog.askopenfilename(
-            parent=self, title="选择字体文件",
-            filetypes=[("字体文件", "*.ttf *.otf *.woff *.woff2"), ("所有文件", "*.*")],
-        )
-        if not path:
-            return
-        try:
-            name = fonts.import_font(path)
-        except (OSError, ValueError) as exc:
-            self._post("font_error", f"导入失败：{exc}")
-            return
-        self.cfg.chat_font_name = name
-        self.cfg.chat_font_family = fonts.CUSTOM_KEY
-        self._post("font_picked", {"name": name})
-        self._preview_font_face()
-
-    def _remove_font(self) -> None:
-        name = str(getattr(self.cfg, "chat_font_name", "") or "")
-        # 只解除引用；物理文件等用户真正点「保存」后才删，点「取消」可完整恢复
-        if name:
-            self._pending_font_removals.append(name)
-        self.cfg.chat_font_name = ""
-        if self.cfg.chat_font_family == fonts.CUSTOM_KEY:
-            self.cfg.chat_font_family = ""
-        self._post("font_picked", {"name": ""})
-        self._post("font_face", "")
 
     def _apply(self, data: dict) -> Config:
         cfg = self.cfg
         cfg.api_key = str(data.get("api_key") or "").strip()
         cfg.theme = "dark" if data.get("theme") == "dark" else "light"
+        # 旧版设置页可能没这个键，保留当前值（默认开启）
+        cfg.mermaid_enabled = bool(data["mermaid_enabled"]) if "mermaid_enabled" in data else cfg.mermaid_enabled
+        cfg.py_plot_enabled = bool(data["py_plot_enabled"]) if "py_plot_enabled" in data else cfg.py_plot_enabled
+        cfg.viser_enabled = bool(data["viser_enabled"]) if "viser_enabled" in data else cfg.viser_enabled
+        cfg.modlens_enabled = bool(data["modlens_enabled"]) if "modlens_enabled" in data else cfg.modlens_enabled
+        cfg.modlens_force = bool(data["modlens_force"]) if "modlens_force" in data else cfg.modlens_force
+        if "modlens_backend" in data:
+            cfg.modlens_backend = str(data["modlens_backend"] or "deepseek")
+        for key in ("modlens_openai_base_url", "modlens_openai_api_key", "modlens_openai_model"):
+            if key in data:
+                setattr(cfg, key, str(data[key] or "").strip())
         cfg.thinking = bool(data.get("thinking"))
         cfg.web_search = bool(data.get("web_search"))
         cfg.read_url = bool(data.get("read_url"))
@@ -315,9 +290,6 @@ class SettingsWindow(ctk.CTkToplevel):
             messagebox.showerror("保存失败", f"写入配置出错：{exc}", parent=self)
             return
         self._saved = True
-        for name in self._pending_font_removals:
-            fonts.remove_font(name)
-        self._pending_font_removals = []
         if self.on_saved:
             self.on_saved(cfg)
         self._close()

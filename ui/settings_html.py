@@ -24,6 +24,8 @@ body.dark{
   --accent:#7c93ff; --accent-soft:#262c45; --danger:#f0716e; --ok:#4ade80;
 }
 *{box-sizing:border-box}
+html{color-scheme:light}
+html:has(body.dark){color-scheme:dark}   /* 让原生复选框/滚动条跟着深色走，不然会出现白方块 */
 html,body{margin:0;padding:0;height:100%;overflow:hidden;background:var(--bg)}
 body{font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",Arial,sans-serif;font-size:13.5px;color:var(--text)}
 #app{display:flex;flex-direction:column;height:100%}
@@ -33,50 +35,85 @@ body{font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",Arial,sans-se
 #form{flex:1;overflow-y:auto;padding:0 24px 12px}
 #form::-webkit-scrollbar{width:10px}
 #form::-webkit-scrollbar-thumb{background:var(--border);border-radius:5px}
-.sec{font-size:12.5px;font-weight:700;color:var(--accent);margin:18px 0 8px}
-.row{display:flex;align-items:center;gap:12px;margin-bottom:10px}
-.row > label.k{width:96px;flex-shrink:0;color:var(--text-soft);font-size:13px}
-.row .ctl{flex:1;min-width:0;display:flex;align-items:center;gap:8px}
+
+/* ---------- 版式：内容居中、区块用发丝线分隔 ---------- */
+#head{padding:20px max(24px, calc((100% - 780px) / 2)) 6px}
+#head h1{margin:0;font-size:18px;letter-spacing:.2px}
+#head p{margin:5px 0 0;font-size:12px;color:var(--text-dim)}
+#form{padding:6px max(24px, calc((100% - 780px) / 2)) 26px}
+
+/* 区块标题：深色粗体 + 左侧小竖条，比原来的彩色小字更像"分组" */
+.sec{
+  display:flex;align-items:center;gap:8px;
+  margin:22px 0 6px;padding-top:18px;border-top:1px solid var(--border-soft);
+  font-size:13.5px;font-weight:600;color:var(--text);letter-spacing:.2px;
+}
+.sec::before{content:"";width:3px;height:12px;border-radius:2px;background:var(--accent);opacity:.75}
+.sec:first-of-type{border-top:none;padding-top:4px;margin-top:6px}
+
+/* 行：名字深、说明浅；hover 时整行浮起，扫读时不容易串行 */
+.row{
+  display:grid;grid-template-columns:112px minmax(0,1fr);gap:4px 14px;
+  align-items:center;padding:7px 10px;margin:0 -10px 2px;border-radius:9px;
+  transition:background .12s ease;
+}
+.row:hover{background:var(--surface-soft)}
+.row > label.k{color:var(--text);font-size:13px;font-weight:500;line-height:1.5}
+.row .ctl{min-width:0;display:flex;align-items:center;gap:8px}
+
 input[type=text],input[type=password],input[type=number],select,textarea{
   width:100%;border:1px solid var(--border);background:var(--surface);color:var(--text);
-  border-radius:8px;padding:7px 10px;font-size:13px;font-family:inherit;outline:none;
+  border-radius:9px;padding:7px 10px;font-size:13px;font-family:inherit;outline:none;
+  transition:border-color .15s,box-shadow .15s;
 }
+input[type=text],input[type=password],input[type=number],select{height:34px}
+input:hover,select:hover,textarea:hover{border-color:#d3d7de}
 input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
-textarea{resize:vertical;line-height:1.6}
-.hint{font-size:11.5px;color:var(--text-dim);margin:-4px 0 10px 108px;line-height:1.6}
-.sw{display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none}
-.sw input{width:16px;height:16px;accent-color:var(--accent)}
-.small{width:110px !important;flex-shrink:0}
-.btn{height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text-soft);font-size:12.5px;cursor:pointer}
-.btn:hover{background:var(--surface-soft);color:var(--text)}
+input:disabled,select:disabled{opacity:.55;cursor:not-allowed}
+textarea{resize:vertical;line-height:1.65}
+
+/* 说明文字对齐到控件列，读起来是一条竖线 */
+.hint{
+  font-size:11.5px;color:var(--text-dim);line-height:1.65;
+  margin:-1px 0 6px 126px;max-width:640px;
+}
+.sw{display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;color:var(--text-soft);font-size:13px;line-height:1.5}
+.sw:hover{color:var(--text)}
+.sw input{width:15px;height:15px;margin:0;accent-color:var(--accent);cursor:pointer;flex-shrink:0}
+.small{width:120px !important;flex-shrink:0}
+.btn{height:32px;padding:0 14px;border-radius:9px;border:1px solid var(--border);background:var(--surface);color:var(--text-soft);font-size:12.5px;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+.btn:hover{background:var(--surface-soft);color:var(--text);border-color:#d3d7de}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-.btn.primary:hover{filter:brightness(1.06)}
+.btn.primary:hover{filter:brightness(1.06);color:#fff}
 .btn.solid{background:var(--text);border-color:var(--text);color:var(--bg);font-weight:600}
 .btn.solid:hover{filter:brightness(1.15)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
-#foot{flex-shrink:0;display:flex;align-items:center;gap:10px;padding:12px 24px;border-top:1px solid var(--border-soft);background:var(--surface-soft)}
+#foot{
+  flex-shrink:0;display:flex;align-items:center;gap:10px;
+  padding:12px max(24px, calc((100% - 780px) / 2));
+  border-top:1px solid var(--border-soft);background:var(--surface);
+}
 #test{font-size:12px;color:var(--text-dim);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #test.ok{color:var(--ok)} #test.bad{color:var(--danger)}
 .dir{font-size:11.5px;color:var(--text-dim);word-break:break-all}
-.upd-card{border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:var(--surface-soft);margin-bottom:10px}
+.upd-card{border:1px solid var(--border);border-radius:12px;padding:14px 16px;background:var(--surface-soft);margin:2px 0 10px}
 /* ---------- 阅读排版 ---------- */
-.typo-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px;margin:2px 0 10px}
+.typo-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 30px;margin:2px 0 10px 126px}
 .typo-item{display:flex;align-items:center;gap:8px;min-width:0}
-.typo-item .k2{width:62px;flex-shrink:0;font-size:12px;color:var(--text-soft)}
+.typo-item .k2{width:70px;flex-shrink:0;font-size:12px;color:var(--text-soft)}
 .typo-item input[type=range]{flex:1;min-width:0;accent-color:var(--accent);height:18px}
 .typo-item .v{width:48px;flex-shrink:0;text-align:right;font-size:12px;color:var(--text-dim);font-variant-numeric:tabular-nums}
-.typo-preview{border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:14px var(--tp-pad,36px);margin-bottom:10px;
+.typo-preview{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:16px var(--tp-pad,36px);margin:0 0 10px;
   font-size:var(--tp-fs,16px);line-height:var(--tp-lh,1.85);font-family:var(--tp-font,inherit);color:var(--text);
+
   max-height:190px;overflow:auto}
 .typo-preview h4{margin:0 0 .5em;font-size:1.12em}
 .typo-preview p{margin:var(--tp-para,.55em) 0}
 .typo-preview ul{margin:var(--tp-para,.55em) 0;padding-left:1.5em}
 .typo-preview code{background:var(--card);border-radius:4px;padding:1px 5px;font-size:.88em}
 .typo-preview .tp-note{font-size:11px;color:var(--text-dim)}
-.typo-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.typo-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px 126px}
 .typo-bar .btn{height:28px;padding:0 11px;font-size:12px}
-#font_status{font-size:11.5px;color:var(--text-dim)}
 .upd-top{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12.5px;color:var(--text-soft)}
 .upd-top b{color:var(--text);font-weight:600}
 .upd-msg{margin:10px 0 12px;font-size:13px;color:var(--text);line-height:1.5}
@@ -116,10 +153,7 @@ textarea{resize:vertical;line-height:1.6}
       <div class="typo-item"><span class="k2">字体</span><select id="chat_font_family" style="flex:1"></select></div>
     </div>
     <div class="typo-bar">
-      <button class="btn" id="btn-pick-font">上传字体…</button>
-      <button class="btn" id="btn-remove-font">移除自定义字体</button>
       <button class="btn" id="btn-typo-reset">恢复默认</button>
-      <span id="font_status"></span>
     </div>
     <div class="typo-preview" id="typo_preview">
       <h4>💎 长文阅读示例</h4>
@@ -127,7 +161,7 @@ textarea{resize:vertical;line-height:1.6}
       <ul><li>段落之间留有呼吸感，行距更舒展</li><li>支持 <code>system_prompt</code> 与停止词等精细参数</li></ul>
       <p class="tp-note">预览区实时反映上方设置，保存后应用到对话页。</p>
     </div>
-    <div class="hint">仅影响对话消息区（侧栏、输入栏保持原尺寸）。上传的字体文件保存在本机 data/fonts/，不会随程序上传到任何服务器。</div>
+    <div class="hint">字号、行距、字体只影响对话消息区；侧栏、输入栏保持原尺寸。</div>
 
     <div class="sec">生成参数</div>
     <div class="row"><label class="k">temperature</label><div class="ctl">
@@ -149,6 +183,23 @@ textarea{resize:vertical;line-height:1.6}
     </div></div>
 
     <div class="sec">默认开关</div>
+    <div class="row"><label class="k">Mermaid 图表</label><div class="ctl"><label class="sw"><input type="checkbox" id="mermaid_enabled"> 渲染对话里的 mermaid 代码块（默认开启）</label></div></div>
+    <div class="hint" style="margin-top:-6px">启用后 ```mermaid 代码块会显示可交互图表，可在图表/代码间切换；关闭则始终显示源码。</div>
+    <div class="row"><label class="k">Python 绘图</label><div class="ctl"><label class="sw"><input type="checkbox" id="py_plot_enabled"> 允许模型调用 python_plot 画静态精确图（默认开启）</label></div></div>
+    <div class="row"><label class="k">交互几何</label><div class="ctl"><label class="sw"><input type="checkbox" id="viser_enabled"> python_viser 交互视图；也可点输入栏「交互演示」开启，不点则不开放</label></div></div>
+    <div class="hint" style="margin-top:-6px">开启后模型可以执行受限的 Python 绘图代码（已禁用文件、网络和系统调用，单次最长 12 秒），函数图像和几何图比 mermaid 精确；关闭则模型只能用文字和 mermaid 回答。</div>
+    <div class="row"><label class="k">ModLens 识图</label><div class="ctl"><label class="sw"><input type="checkbox" id="modlens_enabled"> 纯文本模型粘贴图片时启用视觉桥接（默认开启）</label></div></div>
+    <div class="row"><label class="k">强制 ModLens</label><div class="ctl"><label class="sw"><input type="checkbox" id="modlens_force"> 所有模型都走 ModLens 解析图片，覆盖原生识图通道</label></div></div>
+    <div class="hint" style="margin-top:-6px">关闭强制后：deepseek-flash 等原生视觉模型直接传图；deepseek-v4-pro 等纯文本模型自动用 ModLens 把图片转成结构化证据再送入对话。</div>
+    <div class="row"><label class="k">视觉后端</label><div class="ctl">
+      <select id="modlens_backend"><option value="deepseek">DeepSeek 原生视觉（复用当前 API Key）</option><option value="openai">OpenAI 兼容视觉端点（自定义）</option></select>
+    </div></div>
+    <div id="modlens_openai_box" style="display:none">
+      <div class="row"><label class="k">接口地址</label><div class="ctl"><input type="text" id="modlens_openai_base_url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"></div></div>
+      <div class="row"><label class="k">API Key</label><div class="ctl"><input type="password" id="modlens_openai_api_key" placeholder="视觉端点的 Key"></div></div>
+      <div class="row"><label class="k">视觉模型</label><div class="ctl"><input type="text" id="modlens_openai_model" placeholder="qwen3-vl-plus"></div></div>
+      <div class="hint" style="margin-top:-6px">任何兼容 OpenAI 视觉协议的端点均可（qwen-vl / GLM-4V / SiliconFlow / OpenRouter 等）。留空则不配置，自动只用 DeepSeek 引擎。</div>
+    </div>
     <div class="row"><label class="k">深度思考</label><div class="ctl"><label class="sw"><input type="checkbox" id="thinking"> 默认开启</label></div></div>
     <div class="row"><label class="k">联网搜索</label><div class="ctl"><label class="sw"><input type="checkbox" id="web_search"> 默认开启</label></div></div>
     <div class="row"><label class="k">读取链接</label><div class="ctl"><label class="sw"><input type="checkbox" id="read_url"> 自动读取消息里的网页链接</label></div></div>
@@ -207,41 +258,11 @@ window.chrome.webview.addEventListener('message', function(e){
   }
   else if(msg.type === 'upd_status') updChecking(!!msg.data);
   else if(msg.type === 'upd_result') renderUpd(msg.data || {});
-  else if(msg.type === 'font_face') setFontFace(msg.data || '');
-  else if(msg.type === 'font_picked') onFontPicked(msg.data || {});
-  else if(msg.type === 'font_error'){ $('font_status').textContent = msg.data || '字体导入失败'; }
 });
-
-// Python 注入的自定义字体 @font-face（base64 data URI），仅本设置页预览使用
-function setFontFace(css){
-  var st = $('ds-fontface');
-  if(!st){ st=document.createElement('style'); st.id='ds-fontface'; document.head.appendChild(st); }
-  st.textContent = css || '';
-  if(css){ D.font_css = D.font_css || {}; D.font_css.custom = '"DSCustomFont","Microsoft YaHei",sans-serif'; applyTypoPreview(); }
-}
-function onFontPicked(d){
-  var sel = $('chat_font_family');
-  var opt = sel.querySelector('option[value="custom"]');
-  if(!d.name){
-    if(opt) opt.remove();
-    sel.value = '';
-    D.chat_font_name = '';
-    $('btn-remove-font').disabled = true;
-    $('font_status').textContent = '';
-    applyTypoPreview();
-    return;
-  }
-  if(!opt){ opt=document.createElement('option'); opt.value='custom'; sel.appendChild(opt); }
-  opt.textContent = '自定义：' + d.name;
-  sel.value = 'custom';
-  D.chat_font_name = d.name;
-  $('btn-remove-font').disabled = false;
-  $('font_status').textContent = '已导入：' + d.name;
-  applyTypoPreview();
-}
 
 function fill(d){
   D = d;
+  D.font_css = d.font_css || {};
   document.body.classList.toggle('dark', !!d.dark);
   $('api_key').value = d.api_key || '';
   $('base_url').value = d.base_url || '';
@@ -254,9 +275,15 @@ function fill(d){
   $('proxy').value = d.proxy || '';
   $('timeout').value = d.timeout || 120;
   $('data_dir').textContent = d.data_dir || '';
-  ['thinking','web_search','read_url','show_reasoning','save_history','rich','auto_read'].forEach(function(k){
-    $(k).checked = !!d[k];
+  ['mermaid_enabled','py_plot_enabled','viser_enabled','modlens_enabled','modlens_force','thinking','web_search','read_url','show_reasoning','save_history','rich','auto_read'].forEach(function(k){
+    // mermaid_enabled / py_plot_enabled / modlens_enabled 缺省（旧配置）时默认开启
+    $(k).checked = (k === 'mermaid_enabled' || k === 'py_plot_enabled' || k === 'modlens_enabled') ? (d[k] !== false) : !!d[k];
   });
+  $('modlens_backend').value = d.modlens_backend || 'deepseek';
+  $('modlens_openai_base_url').value = d.modlens_openai_base_url || '';
+  $('modlens_openai_api_key').value = d.modlens_openai_api_key || '';
+  $('modlens_openai_model').value = d.modlens_openai_model || '';
+  syncModlensBackend();
   var voice = $('voice'); voice.innerHTML = '';
   Object.keys(d.voices || {}).forEach(function(k){
     var o = document.createElement('option'); o.value = k; o.textContent = d.voices[k]; voice.appendChild(o);
@@ -270,19 +297,13 @@ function fill(d){
   (d.font_presets || []).forEach(function(p){
     var o = document.createElement('option'); o.value = p.value; o.textContent = p.label; sel.appendChild(o);
   });
-  D.font_css = d.font_css || {};
   $('chat_pad_x').value = d.chat_pad_x != null ? d.chat_pad_x : 36;
   $('chat_line_height').value = d.chat_line_height != null ? d.chat_line_height : 1.85;
   $('chat_font_size').value = d.chat_font_size != null ? d.chat_font_size : 16;
   var fam = d.chat_font_family || '';
-  if(fam === 'custom'){
-    var o = document.createElement('option'); o.value='custom';
-    o.textContent = d.chat_font_name ? ('自定义：' + d.chat_font_name) : '自定义字体';
-    sel.appendChild(o);
-  }
+  // 历史上存过 "custom"（自定义字体已下线）：下拉里没有这项就回落到系统默认
+  if(!sel.querySelector('option[value="' + fam.replace(/"/g,'') + '"]')) fam = '';
   sel.value = fam;
-  $('btn-remove-font').disabled = !d.chat_font_name;
-  $('font_status').textContent = d.chat_font_name ? ('已导入：' + d.chat_font_name) : '';
   applyTypoPreview();
   syncTemp();
 }
@@ -306,9 +327,8 @@ function applyTypoPreview(){
   s.setProperty('--tp-lh', String(v.lh));
   s.setProperty('--tp-fs', v.fs + 'px');
   s.setProperty('--tp-para', Math.min(0.95, Math.max(0.35, 0.35 + (v.lh - 1.4) * 0.45)).toFixed(2) + 'em');
-  var css = (D.font_css && D.font_css[v.fam]) || '';
-  if(css) s.setProperty('--tp-font', css); else s.removeProperty('--tp-font');
-  // 自定义字体的 @font-face 由 Python 注入到本页
+  var fam = (D.font_css && D.font_css[v.fam]) || '';
+  if(fam) s.setProperty('--tp-font', fam); else s.removeProperty('--tp-font');
 }
 ['chat_pad_x','chat_line_height','chat_font_size','chat_font_family'].forEach(function(id){
   $(id).addEventListener('input', applyTypoPreview);
@@ -320,6 +340,11 @@ function syncTemp(){
   $('temperature').disabled = think;
   $('temp-note').textContent = think ? '思考模式下不生效' : '';
 }
+function syncModlensBackend(){
+  var isOpenai = $('modlens_backend').value === 'openai';
+  $('modlens_openai_box').style.display = isOpenai ? '' : 'none';
+}
+$('modlens_backend').addEventListener('change', syncModlensBackend);
 
 function updChecking(on){
   $('btn-check').disabled = !!on;
@@ -356,6 +381,15 @@ function collect(){
     api_key: $('api_key').value,
     base_url: $('base_url').value,
     theme: $('theme').value,
+    mermaid_enabled: $('mermaid_enabled').checked,
+    py_plot_enabled: $('py_plot_enabled').checked,
+    viser_enabled: $('viser_enabled').checked,
+    modlens_enabled: $('modlens_enabled').checked,
+    modlens_force: $('modlens_force').checked,
+    modlens_backend: $('modlens_backend').value,
+    modlens_openai_base_url: $('modlens_openai_base_url').value,
+    modlens_openai_api_key: $('modlens_openai_api_key').value,
+    modlens_openai_model: $('modlens_openai_model').value,
     thinking: $('thinking').checked,
     web_search: $('web_search').checked,
     read_url: $('read_url').checked,
@@ -388,8 +422,6 @@ $('btn-save').onclick = function(){ post({type:'save', data: collect()}); };
 $('btn-cancel').onclick = function(){ post({type:'close'}); };
 $('btn-test').onclick = function(){ $('test').className = ''; post({type:'test', data: collect()}); };
 $('btn-check').onclick = function(){ post({type:'check_update', data:{repo: $('update_repo').value}}); };
-$('btn-pick-font').onclick = function(){ post({type:'pick_font'}); };
-$('btn-remove-font').onclick = function(){ post({type:'remove_font'}); };
 $('btn-typo-reset').onclick = function(){
   $('chat_pad_x').value = 36; $('chat_line_height').value = 1.85; $('chat_font_size').value = 16;
   $('chat_font_family').value = ''; applyTypoPreview();

@@ -186,10 +186,13 @@ class AssistantBlock:
             self.notes_label.pack(fill="x", pady=(4, 0))
 
     # ---------- 收尾 ----------
-    def finalize(self, *, citations: list[dict] | None = None, footer: str = "", cost_text: str = "") -> None:
+    def finalize(self, *, citations: list[dict] | None = None, footer: str = "", cost_text: str = "", plots=None, visers=None) -> None:
         self._finished = True
         if self.body_text.strip():
             self._show_speak_button()
+        if plots:
+            # 经典 Tk 排版不渲染 SVG，只提示去哪里看图，避免静默丢结果
+            self.body_text = self.body_text.rstrip() + f"\n\n（已生成 {len(plots)} 张图，切换到网页排版可预览）"
         if self.body_text.strip():
             self.body.set_markdown(self.body_text)
         elif not self.body_text:

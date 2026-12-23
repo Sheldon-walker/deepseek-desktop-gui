@@ -47,7 +47,7 @@ class JsBlock(_Emitter):
         self._notes.append(note)
         self._send("note", {"id": self.msg_id, "text": note})
 
-    def finalize(self, *, citations=None, footer: str = "", cost_text: str = "") -> None:
+    def finalize(self, *, citations=None, footer: str = "", cost_text: str = "", plots=None, visers=None) -> None:
         self._finished = True
         self._send(
             "assistant_end",
@@ -59,6 +59,10 @@ class JsBlock(_Emitter):
                 "citations": citations or [],
                 "footer": footer,
                 "cost": cost_text,
+                "plots": list(plots or []),
+                "visers": list(visers or []),
+                "regen": True,
+                "error": False,
             },
         )
 

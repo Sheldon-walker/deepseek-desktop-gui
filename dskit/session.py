@@ -52,25 +52,34 @@ class Session:
         file_ids: list[str] | None = None,
         url_context: str = "",
         file_names: list[str] | None = None,
+        extra_parts: list[dict] | None = None,
+        text_prefix: str = "",
     ) -> dict:
         """添加一条用户消息。带文件/网页上下文时用 content 数组。
 
         file_names 与 file_ids 按位置对应，只写进 content part 的 "_name"（下划线前缀，
         to_api_messages() 会剔除，不发给官方 API），用于本地重开历史时还原原始文件名。
-        旧调用不传该参数时行为不变。
+        extra_parts：直接追加到 content 的 part（如 image_url / ModLens 证据文本）。
+        text_prefix：拼在用户原话前的上下文（如 ModLens 识图提示），不改写用户原文。
+        旧调用不传这些参数时行为不变。
         """
         parts: list[dict] = []
+        user_text = (text_prefix + "\n\n" + text) if text_prefix else text
         if url_context.strip():
-            parts.append({"type": "text", "text": f"{text}\n\n以下是用户要求参考的网页内容：\n\n{url_context}"})
+            parts.append({"type": "text", "text": f"{user_text}\n\n以下是用户要求参考的网页内容：\n\n{url_context}"})
         if file_ids:
             if not parts:
-                parts.append({"type": "text", "text": text})
+                parts.append({"type": "text", "text": user_text})
             for i, fid in enumerate(file_ids):
                 part = {"type": "file", "file_id": fid}
                 if file_names and i < len(file_names) and file_names[i]:
                     part["_name"] = file_names[i]
                 parts.append(part)
-        content: Any = parts if parts else text
+        if extra_parts:
+            if not parts:
+                parts.append({"type": "text", "text": user_text})
+            parts.extend(extra_parts)
+        content: Any = parts if parts else user_text
         msg = {"role": "user", "content": content, "_ts": _now()}
         self.messages.append(msg)
         if self.title == "新对话" and not self.extra.get("title_manual"):
@@ -113,7 +122,12 @@ class Session:
                     if isinstance(part, dict) else part
                     for part in content
                 ]
-            if clean.get("role") == "assistant" and not clean.get("content") and not clean.get("server_tool_calls"):
+            if (
+                clean.get("role") == "assistant"
+                and not clean.get("content")
+                and not clean.get("server_tool_calls")
+                and not clean.get("tool_calls")
+            ):
                 continue  # 空回复（被中断）不入上下文
             out.append(clean)
         return out

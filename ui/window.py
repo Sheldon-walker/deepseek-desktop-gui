@@ -16,7 +16,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from dskit import asr, audio, docs, player, tts
+from dskit import asr, audio, docs, modlens, player, pyexec, tts
 from dskit.client import DEFAULT_SYSTEM_PROMPT, DeepSeekClient
 from dskit.config import AVAILABLE_MODELS, EFFORT_LEVELS, Config, data_dir
 from dskit.docs import FileRef
@@ -24,13 +24,15 @@ from dskit.errors import DSException
 from dskit.session import Session, SessionStore, write_export
 from dskit.usage import Usage
 
-from . import fonts, shell_ui, theme, wv2
+from . import fonts, katex_asset, mermaid_asset, shell_ui, theme, wv2
 from .import_web import ImportWindow
 from .shell_html import SHELL_HTML
 from .input_bar import InputBar
 from .search_panel import SearchPanel
 from .settings_web import SettingsWindow
 from .sidebar import Sidebar
+from .viser_bridge import open_preview as open_viser_preview
+from .viser_window import ViserWindow
 from .webchat import WebChatView
 
 C = theme.COLORS
@@ -74,6 +76,9 @@ class App(ctk.CTk):
         self._block = None
         self._busy_upload = False
         self.last_usage = Usage()
+        self._regen_plots: list[str] | None = None   # 重新生成时上一版的图，兜底用
+        self._regen_visers: list[dict] | None = None  # 重新生成时上一版的交互视图，兜底用
+        self._viser_bridges: list = []  # 放大/独立网页的本地桥接服务，保活到退出
         self.recorder = audio.WavRecorder()
         self._voice_timer: str | None = None
         self._voice_busy = False
@@ -232,6 +237,7 @@ class App(ctk.CTk):
                 "notice": "",
                 "zoom": float(getattr(self.cfg, "chat_zoom", 1.0) or 1.0),
                 "chat_style": fonts.style_payload(self.cfg),
+                "viser": bool(getattr(self.cfg, "viser_enabled", False)),
             },
         )
 
@@ -273,6 +279,8 @@ class App(ctk.CTk):
         elif kind == "shell_ready":
             self._web_ready = True
             self._flush_posts()
+            mermaid_asset.push_mermaid(self.post, getattr(self.cfg, "mermaid_enabled", True))
+            katex_asset.push_katex(self.post)
             self._push_init()
         elif kind == "send":
             text = (data or {}).get("text") if isinstance(data, dict) else ""
@@ -330,6 +338,8 @@ class App(ctk.CTk):
                 self._on_search_change(value)
             elif key == "rich":
                 self._on_rich_change(value)
+            elif key == "viser":
+                self._on_viser_change(value)
         elif kind == "model":
             self._on_model_change(str(data))
         elif kind == "effort":
@@ -424,6 +434,51 @@ class App(ctk.CTk):
                 pass
         elif kind == "zoom_reset":
             self._on_ctrl_zero()
+        elif kind == "mermaid_export":
+            self._export_mermaid_svg(data)
+        elif kind == "viser_action":
+            if isinstance(data, dict):
+                self._on_viser_action(str(data.get("act") or ""), data)
+        elif kind == "viser_rerun":
+            if isinstance(data, dict):
+                self._on_viser_rerun(data)
+        elif kind == "ai_edit":
+            if isinstance(data, dict):
+                self._on_ai_edit(data)
+        elif kind == "ai_chat":
+            if isinstance(data, dict):
+                self._on_ai_chat(data)
+        elif kind == "ai_chat_save":
+            if isinstance(data, dict):
+                self._save_viser_chat(data)
+
+    def _export_mermaid_svg(self, data) -> None:
+        """把前端生成的 SVG（mermaid 图 / Python 绘图）落到用户选定的本地文件。"""
+        svg = str((data or {}).get("svg") or "")
+        if not svg or "<svg" not in svg:
+            return
+        name = "plot" if str((data or {}).get("name") or "") == "plot" else "mermaid"
+        # after(0)：避免从 WebView 消息回调里直接弹原生对话框造成重入
+        self.after(0, lambda: self._do_export_mermaid_svg(svg, name))
+
+    def _do_export_mermaid_svg(self, svg: str, name: str = "mermaid") -> None:
+        label = "Python 绘图" if name == "plot" else "Mermaid 图表"
+        initial = name + "-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".svg"
+        try:
+            path = filedialog.asksaveasfilename(
+                parent=self,
+                title=f"导出{label}为 SVG",
+                defaultextension=".svg",
+                initialfile=initial,
+                filetypes=[("SVG 矢量图", "*.svg"), ("所有文件", "*.*")],
+            )
+            if not path:
+                return
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(svg)
+            self.status_left.configure(text=f"已导出图表：{path}")
+        except (OSError, ValueError):
+            self._toast("导出 SVG 失败", error=True)
 
     def _save_sizes(self) -> None:
         """拖拽宽度后延迟写盘，避免每帧写配置。"""
@@ -446,8 +501,324 @@ class App(ctk.CTk):
         """界面内提示（Tk 的 messagebox 会被 WebView 盖住，等于没提示）。"""
         self.post("toast", {"text": text, "kind": "error" if error else "info", "ms": 5000 if error else 3000})
 
+    def _on_viser_action(self, act: str, data: dict) -> None:
+        """交互图：改代码 / 放大 / 系统浏览器，后两者都带本地改代码页。"""
+        url = str((data or {}).get("url") or "")
+        code = str((data or {}).get("code") or "")
+        caption = str((data or {}).get("caption") or "")
+        if act == "edit":
+            if not code.strip():
+                self._toast("这条交互图没有留存代码，请重新生成后再改", error=True)
+                return
+            self.post("code_editor", {
+                "code": code, "caption": caption, "url": url,
+                "chat": (data or {}).get("chat") or [],
+                "index": (data or {}).get("index"),
+            })
+            return
+        if not url.startswith("http://127.0.0.1:"):
+            self._toast("交互视图已失效，请重新生成", error=True)
+            return
+        if act in ("large", "browser"):
+            try:
+                bridge_data = dict(data or {})
+                server, preview = open_viser_preview(
+                    viser_url=url, code=code, caption=caption,
+                    chat=bridge_data.get("chat") or [],
+                    ai_chat=lambda hist, text, imgs, src, cap: self._ai_chat_reply(
+                        hist, text, imgs, src, cap
+                    ),
+                    save_chat=lambda chat: self._save_viser_chat({
+                        "url": url, "index": bridge_data.get("index"), "chat": chat,
+                    }),
+                    rerun=self._bridge_rerun,
+                )
+                self._viser_bridges.append(server)
+                if act == "large":
+                    ViserWindow(self, preview, large=True)
+                else:
+                    webbrowser.open(preview)
+            except Exception as exc:  # noqa: BLE001
+                self._toast(f"无法打开交互视图：{exc}", error=True)
+
+    def _replace_viser(self, code: str, caption: str, old_url: str = "", index=None) -> str:
+        """本地重跑代码、写回当前助手消息，返回新的 Viser URL。"""
+        from dskit.pyexec import run_interactive
+
+        if not code.strip():
+            raise ValueError("代码是空的，没有运行")
+        result = run_interactive(code, caption=caption)
+        if not result.ok:
+            raise RuntimeError(result.error)
+        session = self.session
+        if session is not None and session.messages:
+            msgs = session.messages
+            try:
+                idx = int(index)
+            except (TypeError, ValueError):
+                idx = -1
+            if not (0 <= idx < len(msgs)) or msgs[idx].get("role") != "assistant":
+                idx = next((i for i in range(len(msgs) - 1, -1, -1)
+                            if msgs[i].get("role") == "assistant"), -1)
+            if idx >= 0:
+                visitors = list(msgs[idx].get("_visers") or [])
+                new_item = result.to_dict()
+                for i, item in enumerate(visitors):
+                    if str(item.get("url") or "") == old_url or str(item.get("code") or "") == code:
+                        visitors[i] = new_item
+                        break
+                else:
+                    visitors.append(new_item)
+                msgs[idx]["_visers"] = visitors
+                self._persist(session)
+                self.chat.render_history(
+                    msgs, model=session.model or self.cfg.model, cny_rate=self.cfg.cny_rate
+                )
+        return result.url
+
+    def _on_viser_rerun(self, data: dict) -> None:
+        """主界面「改代码」：本地重跑，不消耗 API，直接替换这条消息里的交互图。"""
+        try:
+            self._replace_viser(
+                str(data.get("code") or ""), str(data.get("caption") or ""),
+                str(data.get("url") or ""), data.get("index"),
+            )
+            self._toast("已按你改的代码重新绘制")
+        except Exception as exc:  # noqa: BLE001
+            self._toast(f"代码运行失败：{exc}", error=True)
+
+    def _bridge_rerun(self, code: str, caption: str, old_url: str = "") -> str:
+        """放大/独立网页里的改代码：同样本地重跑并写回历史。"""
+        return self._replace_viser(code, caption, old_url)
+
+    def _ai_chat_reply(self, history, text: str, images, code: str, caption: str = "") -> dict:
+        """「助手」多轮对话：可以问、可以解释、可以带图指出要改的部位。
+
+        助手给出通过白名单校验的完整代码块时，把 code 返回给前端自动填入代码框；
+        是否真正替换画面仍由用户点「运行并替换这张图」决定。
+        """
+        import re
+
+        system = (
+            "你是桌面应用「交互几何视图」里的绘图助手。用户正在看一张可交互的 2D/3D 几何图，"
+            "可以就这张图向你提问、讨论，也可以让你修改生成它的 Python 代码。\n"
+            "规则：\n"
+            "1. 先用自然语言回答用户的问题、解释或建议，简洁清楚，用中文。\n"
+            "2. 仅当用户明确要求修改代码时，才在回复末尾附一个用 ```python 包裹的"
+            "**完整、可直接运行**的代码块。必须从 import 开始逐行写到最后一行，"
+            "严禁写「...」「略」「其余不变」「同上」等省略，严禁只给片段或差分——"
+            "哪怕代码很长也要完整输出，末尾必须是 dv.show()。"
+            "代码块一定要闭合（结尾有 ```），只输出一个代码块。\n"
+            "3. 代码必须继续使用 dsvis/dv 通用图元，末尾保留 dv.show()；"
+            "只能用 math/random/statistics/json/itertools/functools/decimal/fractions/"
+            "dsplot/dsvis，禁止文件/网络/系统调用。"
+            "代码里凡是标注/图注/文字里的数学表达式，一律写成 $...$，用 dv.label 或 dv.text，"
+            "不要裸写 ^ _{} \\frac 等记号。\n"
+            "4. 用户可能附图片指出图里要改的部位，请结合图片理解；"
+            "没有要求改代码时不要输出代码块。\n\n"
+            "当前图注：" + (caption or "（无）") + "\n\n"
+            "当前生成代码（供参考，不要每轮复述）：\n" + (code or "（空）")
+        )
+        msgs: list[dict] = [{"role": "system", "content": system}]
+        for item in (history or [])[-16:]:
+            if not isinstance(item, dict):
+                continue
+            role = "assistant" if item.get("role") == "assistant" else "user"
+            body = str(item.get("text") or "").strip()
+            if body:
+                msgs.append({"role": role, "content": body})
+        imgs = [u for u in (images or [])[:4]
+                if isinstance(u, str) and u.startswith("data:image/")]
+        user_text = text or "（我发了一张图，请说明你看到了什么，以及可以怎么改）"
+        if imgs:
+            content: list[dict] = [{"type": "text", "text": user_text}]
+            content.extend({"type": "image_url", "image_url": {"url": u}} for u in imgs)
+            msgs.append({"role": "user", "content": content})
+        else:
+            msgs.append({"role": "user", "content": user_text})
+
+        # 改代码不设 max_tokens 上限（cfg.max_tokens=0 时不下发该字段，用服务端默认值），
+        # 同时关掉思考：思考会占用输出预算，整段代码常被截在半路。
+        opts: dict = {"temperature": 0.3, "thinking": False}
+        # 当前模型不看图时，临时切到支持 vision 的模型，保证「截图指出部位」真的看得见。
+        if imgs and not modlens.model_supports_vision(self.cfg.model):
+            opts["model"] = "deepseek-flash"
+        stream = self.client.chat(msgs, **opts)
+        reply = (stream.text or "").strip()
+        if not reply:
+            raise RuntimeError("助手没有返回内容")
+
+        new_code = ""
+        blocks = re.findall(r"```(?:python|py)?\s*\r?\n(.*?)```", reply, re.S)
+        if blocks:
+            candidate = blocks[-1].strip()
+            try:
+                pyexec.validate(candidate)
+                new_code = candidate
+            except Exception as exc:  # noqa: BLE001 - 安全校验不通过就把原因告诉用户
+                reply += f"\n\n（代码块未通过安全校验，未自动替换：{exc}）"
+        elif "```" in reply:
+            # 有围栏但没闭合 = 输出被截断，明确提示，别让用户以为拿到了完整代码
+            reply += "\n\n（代码输出被截断，没有拿到完整代码。请回复「继续」或重新说明要改什么。）"
+        return {"ok": True, "reply": reply, "code": new_code}
+
+    def _ai_edit_code(self, instruction: str, code: str, caption: str = "") -> str:
+        """兼容旧的一次性改代码接口；界面已改成「助手」多轮对话。"""
+        system = (
+            "你是桌面应用里的绘图代码修改助手。用户会给你一段可运行的 Python 代码"
+            "和一句自然语言要求。只输出**完整、可直接运行的修改后代码**，"
+            "不要解释、不要 Markdown 围栏、不要省略未改动部分。"
+            "代码必须继续使用 dsvis/dv 通用图元，末尾保留 dv.show()；"
+            "只能用 math/random/statistics/json/itertools/functools/decimal/fractions/"
+            "dsplot/dsvis，禁止文件/网络/系统调用。"
+        )
+        user = (
+            "图注：" + (caption or "（无）") + "\n\n"
+            "当前代码：\n" + code + "\n\n"
+            "用户要求：" + instruction + "\n\n"
+            "请直接给出修改后的完整代码。"
+        )
+        stream = self.client.chat([
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ], temperature=0.2, max_tokens=4000)
+        text = (stream.text or "").strip()
+        if "```" in text:
+            for block in text.split("```")[1::2]:
+                lines = block.splitlines()
+                if lines and lines[0].strip().lower() in ("python", "py"):
+                    lines = lines[1:]
+                candidate = "\n".join(lines).strip()
+                if candidate:
+                    text = candidate
+                    break
+        pyexec.validate(text)  # 白名单一过，不合规直接把错误回给用户
+        return text
+
+    def _on_ai_edit(self, data: dict) -> None:
+        instruction = str(data.get("instruction") or "").strip()
+        code = str(data.get("code") or "")
+        caption = str(data.get("caption") or "")
+        if not instruction or not code.strip():
+            return
+        sid = self.session.id if self.session else None
+        self.post("ai_edit_status", {"text": "AI 正在改代码…"})
+
+        def worker() -> None:
+            try:
+                new_code = self._ai_edit_code(instruction, code, caption)
+                self.q.put(("ai_edit_done", {"ok": True, "code": new_code}, sid))
+            except Exception as exc:  # noqa: BLE001
+                self.q.put(("ai_edit_done", {"ok": False, "error": str(exc)}, sid))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ai_chat(self, data: dict) -> None:
+        """「助手」发消息：带历史、文字、图片与当前代码，交给应用里的 API。"""
+        text = str(data.get("text") or "").strip()
+        images = data.get("images") or []
+        if not text and not images:
+            return
+        sid = self.session.id if self.session else None
+        self.post("ai_chat_status", {"text": "助手正在思考…"})
+
+        def worker() -> None:
+            try:
+                reply = self._ai_chat_reply(
+                    data.get("history") or [], text, images,
+                    str(data.get("code") or ""), str(data.get("caption") or ""),
+                )
+                self.q.put(("ai_chat_done", reply, sid))
+            except Exception as exc:  # noqa: BLE001
+                self.q.put(("ai_chat_done", {"ok": False, "error": str(exc)}, sid))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _save_viser_chat(self, data: dict) -> None:
+        """把「助手」对话写进对应交互图条目，随会话一起持久化。"""
+        session = self.session
+        if session is None or not session.messages:
+            return
+        msgs = session.messages
+        try:
+            idx = int(data.get("index"))
+        except (TypeError, ValueError):
+            idx = -1
+        if not (0 <= idx < len(msgs)) or msgs[idx].get("role") != "assistant":
+            idx = next((i for i in range(len(msgs) - 1, -1, -1)
+                        if msgs[i].get("role") == "assistant"), -1)
+        if idx < 0:
+            return
+        url = str(data.get("url") or "")
+        chat = []
+        for item in (data.get("chat") or [])[:40]:
+            if not isinstance(item, dict):
+                continue
+            role = "assistant" if item.get("role") == "assistant" else "user"
+            text = str(item.get("text") or "").strip()
+            if text:
+                chat.append({"role": role, "text": text[:4000]})
+        visitors = list(msgs[idx].get("_visers") or [])
+        target = None
+        for item in visitors:
+            if url and str(item.get("url") or "") == url:
+                target = item
+                break
+        if target is None and visitors:
+            target = visitors[-1]
+        if target is None:
+            return
+        target["chat"] = chat
+        msgs[idx]["_visers"] = visitors
+        self._persist(session)
+
     def _system_prompt(self) -> str:
-        return (getattr(self.cfg, "system_prompt", "") or "").strip() or DEFAULT_SYSTEM_PROMPT
+        base = (getattr(self.cfg, "system_prompt", "") or "").strip() or DEFAULT_SYSTEM_PROMPT
+        # 公式写法是一条硬规则，跟渲染器开关无关：不包 $ 就不会渲染，用户看到的是源码
+        math_tip = (
+            "\n\n【公式写法】数学表达式一律写成 LaTeX 并加定界符："
+            "行内用 $...$（如 $L(k)=0.5^{k-1}$），独立成行用 $$...$$。"
+            "不要在正文里裸写 ^ 、_{} 、\\frac 、Π 这类记号，否则不会渲染。"
+        )
+        plot_on = bool(getattr(self.cfg, "py_plot_enabled", True))
+        viser_on = bool(getattr(self.cfg, "viser_enabled", False))
+        mm_on = bool(getattr(self.cfg, "mermaid_enabled", True))
+        if not (plot_on or viser_on or mm_on):
+            return base + math_tip
+
+        # 三条通道共存，由模型按图的性质自己挑：
+        # 说清"什么时候用哪个"，比只禁用/只强调一种更能拿到合适的图。
+        tips: list[str] = ["\n\n【需要画图时，方式由你自己判断，三条渲染通道可以同时使用】"]
+        if mm_on:
+            tips.append(
+                "· 逻辑流程、状态机、时序、分支判断、组织结构、模块关系、思维导图"
+                " → 直接用 ```mermaid 代码块，会渲染成可交互图表。"
+            )
+        if plot_on:
+            tips.append(
+                "· 需要坐标、函数图像、定量曲线、精确几何/受力/电路/光路/分子结构"
+                " → 调用 python_plot 工具：它给的是坐标画布 + 直线/曲线/圆/矩形/文字等基本图元，"
+                "坐标你自己算、图形你自己组合，没有现成的\"XX图\"函数可用。"
+                "曲面默认画成带光照/着色的实体（视觉最好看的那种），线框或网格只在用户明确要求时才画。"
+            )
+        if viser_on:
+            tips.append(
+                "· 曲面、交线、参数族、需要拖拽旋转或调参数观察变化的几何对象"
+                " → 调用 python_viser 工具：它生成可交互的 2D/3D 视图，滑块改参数会即时重绘。"
+                "标注和图注里的数学符号一律写 $...$。"
+            )
+        if mm_on and (plot_on or viser_on):
+            tips.append(
+                "· 三者不是二选一：同一条回复里可以一边贴 mermaid 流程图、一边调工具画定量图，"
+                "需要转视角/调参数时用 python_viser；不要用其中一种硬凑另一种的活儿"
+                "（例如用 mermaid 画函数图像、或用工具画流程框图）。"
+            )
+            tips.append(
+                "· 工具画出的图默认排在回复末尾；想让它出现在正文某处，就在那句话后面写 {{plot:1}}"
+                "（静态图）或 {{viser:1}}（交互图），编号见工具返回值。"
+            )
+        tips.append("· 图画完就已经显示给用户了，不要再重复贴代码、SVG 或 ASCII 图。")
+        return base + "".join(tips) + math_tip
 
     def _attach_pasted_image(self, name: str, b64: str) -> None:
         """把粘进输入框的图片落成临时文件，再走原来的上传解析流程。"""
@@ -591,6 +962,7 @@ class App(ctk.CTk):
             on_regenerate=self.regenerate,
             on_delete_msg=self.delete_message,
             on_show_sources=self.show_message_sources,
+            on_viser_action=self._on_viser_action,
         )
         self.chat.grid(row=3, column=0, sticky="nsew")
         self.chat.zoom = self.cfg.chat_zoom
@@ -922,7 +1294,10 @@ class App(ctk.CTk):
             pass
 
     def open_session(self, session_id: str) -> None:
-        if self.streaming and self._stream_sid == session_id:
+        # 正在生成的会话也必须能点开：生成在后台继续，结束时按 sid 存到原会话。
+        # 以前这里直接 return，用户看到的就是"会话点不进去"。
+        if self.streaming and self._stream_sid == session_id and self.session and self.session.id == session_id:
+            self.post("scroll_end", {})
             return
         try:
             session = self.store.load(session_id)
@@ -1103,6 +1478,9 @@ class App(ctk.CTk):
         font_changed = self._font_at_open != (cfg.chat_font_family, cfg.chat_font_name)
         self.cfg = cfg
         self.client = DeepSeekClient(cfg)
+        # Mermaid 开关即时生效，无需重启
+        if getattr(self, "_web", False):
+            self.post("mermaid_config", {"enabled": cfg.mermaid_enabled})
         if theme_changed:
             theme.apply(cfg.theme)
             self._rebuild_ui()
@@ -1172,6 +1550,13 @@ class App(ctk.CTk):
         self.cfg.rich_layout_default = value
         self.cfg.save()
 
+    def _on_viser_change(self, value: bool) -> None:
+        """输入栏「交互演示」按钮：只开关 python_viser，不影响静态 python_plot。"""
+        self.cfg.viser_enabled = bool(value)
+        self.cfg.save()
+        self.post("set_toggle", {"key": "viser", "value": bool(value)})
+        self._toast("交互几何视图已开启" if value else "交互几何视图已关闭")
+
     # ------------------------------------------------------------------ 附件
     def on_attach(self) -> None:
         if self._busy_upload:
@@ -1202,15 +1587,22 @@ class App(ctk.CTk):
         self.input.set_hint("正在上传解析…")
         self.input.attach_btn.configure(state="disabled")
         rich = bool(self.input.rich_var.get())
+        # 分流依据：当前会话模型 + 会话/全局配置。切模型后重新粘贴即按新模型走。
+        model = str(getattr(getattr(self, "session", None), "model", "") or self.cfg.model)
+        cfg_snapshot = self.cfg
+        client = self.client
 
         def worker() -> None:
             refs: list[FileRef] = []
             try:
                 for raw in paths:
                     path = Path(raw)
-                    ref = docs.upload_document(self.client, path, rich_layout=rich)
-                    docs.attach_preview(ref, path)
-                    refs.append(ref)
+                    if modlens.is_image(path):
+                        refs.append(self._attach_image(path, model, cfg_snapshot, client))
+                    else:
+                        ref = docs.upload_document(client, path, rich_layout=rich)
+                        docs.attach_preview(ref, path)
+                        refs.append(ref)
                 self.q.put(("attached", refs, None))
             except DSException as exc:
                 self.q.put(("attach_fail", str(exc), None))
@@ -1220,6 +1612,25 @@ class App(ctk.CTk):
         threading.Thread(target=worker, daemon=True).start()
         # 兜底：万一网络卡死，2 分钟后自动解锁，别让界面一直卡在"正在上传"
         self.after(120_000, self._upload_guard)
+
+    def _attach_image(self, path: Path, model: str, cfg, client) -> FileRef:
+        """图片分流：原生 vision 直传 / ModLens 结构化解析，二者都保留缩略图。"""
+        use_modlens = modlens.should_use_modlens(cfg, model)
+        thumb = docs.image_thumb_uri(path)
+        size = path.stat().st_size
+        if use_modlens:
+            self.after(0, lambda: self.input.set_hint("ModLens 正在识别图片…"))
+            evidence = modlens.read_image(client, cfg, path)
+            return FileRef(
+                file_id="", filename=path.name, size=size, purpose="modlens",
+                local_path=str(path), thumb=thumb,
+                vision_kind="modlens", vision_text=evidence.to_prompt_text(),
+            )
+        # 原生 vision：本地图片直传（发送时转 image_url base64），不上传 Files API
+        return FileRef(
+            file_id="", filename=path.name, size=size, purpose="vision",
+            local_path=str(path), thumb=thumb, vision_kind="vision",
+        )
 
     def _upload_guard(self) -> None:
         if not self._busy_upload:
@@ -1772,10 +2183,23 @@ class App(ctk.CTk):
         if not msgs or msgs[-1].get("role") != "assistant":
             return
         self.stop_speak()
+        prev_plots = list(msgs[-1].get("_plots") or [])   # 旧图留着兜底
+        prev_visers = list(msgs[-1].get("_visers") or [])
         msgs.pop()
+        # 把上一版的工具轮次一起丢掉：留着 assistant(tool_calls)+tool 结果，
+        # 模型会认为"图已经画过了/页面已经搜过了"，重新生成时就不再调用工具，
+        # 结果新回复里没有图。
+        while msgs and (
+            msgs[-1].get("role") == "tool"
+            or (msgs[-1].get("role") == "assistant" and msgs[-1].get("tool_calls"))
+        ):
+            msgs.pop()
         self._persist(self.session)
         self.chat.render_history(self.session.messages, model=self.session.model or self.cfg.model, cny_rate=self.cfg.cny_rate)
         self._set_mode(False)
+        # 新回复没画图时，用上一版的图补上，别让图凭空消失
+        self._regen_plots = prev_plots or None
+        self._regen_visers = prev_visers or None
         self.status_left.configure(text="重新生成中…")
         messages = self.session.to_api_messages(self._system_prompt())
         self._begin_stream(self.session, messages, self._current_opts())
@@ -1797,9 +2221,40 @@ class App(ctk.CTk):
         self._editing_index = None
         self._editing_sid = None
 
-        file_ids = [a.file_id for a in self.attachments]
-        att_meta = [{"name": a.filename, "file_id": a.file_id} for a in self.attachments]
-        file_names = [a.filename for a in self.attachments]
+        # 附件分流：普通文件走 file_id；原生 vision 走 image_url base64；
+        # ModLens 走结构化证据文本（缩略图仅用于界面展示）。
+        file_ids: list[str] = []
+        file_names: list[str] = []
+        extra_parts: list[dict] = []
+        att_meta: list[dict] = []
+        vision_count = 0
+        modlens_count = 0
+        for a in self.attachments:
+            kind = str(getattr(a, "vision_kind", "") or "")
+            thumb = getattr(a, "thumb", "") or ""
+            att_meta.append({"name": a.filename, "file_id": a.file_id, "thumb": thumb, "kind": kind})
+            if kind == "vision" and a.local_path:
+                try:
+                    uri = modlens.image_data_uri(a.local_path)
+                    extra_parts.append({
+                        "type": "image_url", "image_url": {"url": uri},
+                        "_kind": "vision", "_name": a.filename, "_thumb": thumb,
+                    })
+                    vision_count += 1
+                except OSError:
+                    self._toast(f"图片读取失败，已跳过：{a.filename}", error=True)
+            elif kind == "modlens" and a.vision_text:
+                extra_parts.append({
+                    "type": "text", "text": a.vision_text,
+                    "_kind": "modlens", "_name": a.filename, "_thumb": thumb,
+                })
+                modlens_count += 1
+            else:
+                file_ids.append(a.file_id)
+                file_names.append(a.filename)
+        text_prefix = ""
+        if modlens_count:
+            text_prefix = "（本条消息附带 " + str(modlens_count) + " 张图片的 ModLens 识图证据，见后续文本 part。）"
 
         if (
             editing is not None
@@ -1817,7 +2272,10 @@ class App(ctk.CTk):
         ]
         quote_prompt = self._quote_prompt()   # 必须在清空 self.quotes 之前生成
 
-        user_msg = session.add_user(text, file_ids=file_ids, file_names=file_names)
+        user_msg = session.add_user(
+            text, file_ids=file_ids, file_names=file_names,
+            extra_parts=extra_parts, text_prefix=text_prefix,
+        )
         if quotes_snapshot:
             user_msg["_quotes"] = quotes_snapshot   # "_" 前缀：to_api_messages 会自动剔除，不重复发送
             self._toast(f"已附上 {len(quotes_snapshot)} 段引用：显示在气泡上，并随本次提问发送给模型")
@@ -1859,34 +2317,23 @@ class App(ctk.CTk):
         self.status_left.configure(text="正在生成…")
         self.status_right.configure(text="按「停止」可中断，已生成内容会保留")
 
+        tools_ok = not getattr(self.client, "_tools_unsupported", False)
+        allow_plot = bool(getattr(self.cfg, "py_plot_enabled", True)) and tools_ok
+        allow_viser = bool(getattr(self.cfg, "viser_enabled", False)) and tools_ok
+
         def worker() -> None:
             try:
-                stream = self.client.chat_stream(messages, **opts)
-                for ev in stream:
-                    if self.stop_flag.is_set():
-                        break
-                    if ev.kind == "content":
-                        self.q.put(("content", ev.data, session.id))
-                    elif ev.kind == "reasoning":
-                        self.q.put(("reasoning", ev.data, session.id))
-                    elif ev.kind == "tool":
-                        info = ev.data
-                        self.q.put(("tool", info.describe(), session.id))
-                        self.q.put(
-                            (
-                                "toolinfo",
-                                {
-                                    "kind": getattr(info, "kind", ""),
-                                    "queries": list(getattr(info, "queries", []) or []),
-                                    "url": getattr(info, "url", ""),
-                                    "title": getattr(info, "title", ""),
-                                    "sources": list(getattr(info, "sources", []) or []),
-                                },
-                                session.id,
-                            )
-                        )
-                    elif ev.kind == "error":
-                        self.q.put(("stream_error", str(ev.data), session.id))
+                stream = _run_turn(
+                    self.client,
+                    messages,
+                    opts,
+                    allow_plot=allow_plot,
+                    allow_viser=allow_viser,
+                    plot_timeout=float(getattr(self.cfg, "py_plot_timeout", 12.0) or 12.0),
+                    emit=lambda kind, data: self.q.put((kind, data, session.id)),
+                    status=lambda text: self.q.put(("status", text, session.id)),
+                    stopped=self.stop_flag.is_set,
+                )
                 self.q.put(("finish", stream, session.id))
             except DSException as exc:
                 self.q.put(("fail", exc, session.id))
@@ -1955,6 +2402,12 @@ class App(ctk.CTk):
         return bool(self.session and sid and self.session.id == sid)
 
     def _handle(self, kind: str, data, sid: str | None) -> None:
+        if kind == "ai_edit_done":
+            self.post("ai_edit_result", data)
+            return
+        if kind == "ai_chat_done":
+            self.post("ai_chat_result", data)
+            return
         if kind == "content":
             if self._current(sid) and self._block:
                 self._block.append_content(data)
@@ -1974,6 +2427,9 @@ class App(ctk.CTk):
         if kind == "stream_error":
             if self._current(sid) and self._block:
                 self._block.set_error(str(data))
+            self.status_left.configure(text=str(data))
+            return
+        if kind == "status":
             self.status_left.configure(text=str(data))
             return
         if kind == "finish":
@@ -2051,12 +2507,25 @@ class App(ctk.CTk):
             self.input.set_cost(f"上次 {usage.total_tokens or (usage.prompt_tokens + usage.completion_tokens)} tokens · {cost_text}")
 
         if session is not None:
-            msg = session.add_assistant(stream.assistant_message(), citations=getattr(stream, "citations", None))
-            if usage:
-                msg["_usage"] = usage.to_dict()
-            sources = self._collect_sources(stream)
-            if sources:
-                msg["_sources"] = sources
+            history = getattr(stream, "final_messages", None) or [stream.assistant_message()]
+            last = len(history) - 1
+            for i, item in enumerate(history):
+                msg = session.add_assistant(
+                    item, citations=getattr(stream, "citations", None) if i == last else None
+                )
+                if i != last:
+                    continue
+                if usage:
+                    msg["_usage"] = usage.to_dict()
+                sources = self._collect_sources(stream)
+                if sources:
+                    msg["_sources"] = sources
+                plots = getattr(stream, "local_plots", None) or self._regen_plots
+                if plots:
+                    msg["_plots"] = list(plots)
+                visitors = getattr(stream, "local_visers", None) or self._regen_visers
+                if visitors:
+                    msg["_visers"] = list(visitors)
             self._persist(session)
 
         auto_block = None
@@ -2064,7 +2533,11 @@ class App(ctk.CTk):
             if stopped:
                 self._block.add_note("（已手动停止生成）")
             self._block.finalize(
-                citations=getattr(stream, "citations", None), footer=footer, cost_text=cost_text
+                citations=getattr(stream, "citations", None),
+                footer=footer,
+                cost_text=cost_text,
+                plots=getattr(stream, "local_plots", None) or self._regen_plots,
+                visers=getattr(stream, "local_visers", None) or self._regen_visers,
             )
             if usage:
                 self.status_left.configure(
@@ -2080,6 +2553,8 @@ class App(ctk.CTk):
 
         self._block = None
         self._stream_sid = None
+        self._regen_plots = None          # 用完即弃，别串到下一轮
+        self._regen_visers = None
         if self._current(sid):
             self._build_search_results(stream)
         self.refresh_sessions()
@@ -2210,6 +2685,148 @@ def _fmt_money(value: float) -> str:
     if value >= 0.0001:
         return f"¥{value:.5f}"
     return f"¥{value:.6f}"
+
+
+def _run_turn(client, messages, opts, *, allow_plot, allow_viser, plot_timeout, emit, status, stopped):
+    """跑完一轮对话（含本地 python_plot 工具循环），返回最后一个 ChatStream。
+
+    抽成模块级函数是为了能脱离 Tk 测试：工具轮次上限、断点剥离、
+    绘图结果收集、以及"端点不支持 tools 时自动降级"都在这里。
+    """
+    msgs = list(messages)
+    history: list[dict] = []      # 中间轮次（assistant tool_calls + tool 结果）
+    plots: list[str] = []
+    visitors: list[dict] = []
+    use_tools = allow_plot or allow_viser
+    rounds = 0
+    stream = None
+
+    while True:
+        call_opts = dict(opts)
+        if use_tools:
+            local_tools = []
+            if allow_plot:
+                local_tools.append(pyexec.TOOL_SPEC)
+            if allow_viser:
+                local_tools.append(pyexec.VISER_TOOL_SPEC)
+            call_opts["local_tools"] = local_tools
+        try:
+            stream = client.chat_stream(msgs, **call_opts)
+            # HTTP 错误是在迭代时才抛的，所以 try 必须把遍历也包进来
+            for ev in stream:
+                if stopped():
+                    break
+                if ev.kind == "content":
+                    emit("content", ev.data)
+                elif ev.kind == "reasoning":
+                    emit("reasoning", ev.data)
+                elif ev.kind == "tool":
+                    info = ev.data
+                    emit("tool", info.describe())
+                    emit(
+                        "toolinfo",
+                        {
+                            "kind": getattr(info, "kind", ""),
+                            "queries": list(getattr(info, "queries", []) or []),
+                            "url": getattr(info, "url", ""),
+                            "title": getattr(info, "title", ""),
+                            "sources": list(getattr(info, "sources", []) or []),
+                        },
+                    )
+                elif ev.kind == "error":
+                    emit("stream_error", str(ev.data))
+        except DSException as exc:
+            # 部分模型/端点不支持 function tools：去掉工具再试一次，别让整轮对话失败
+            code = str(getattr(exc, "code", ""))
+            if (
+                use_tools
+                and rounds == 0
+                and not history
+                and code in ("http_400", "http_404", "http_422", "unsupported")
+            ):
+                use_tools = False
+                # 记住这个端点不支持函数工具，后续轮次不再白白多打一次请求
+                # （换模型/改设置会重建 client，标记自然失效）
+                try:
+                    client._tools_unsupported = True  # noqa: SLF001
+                except Exception:
+                    pass
+                continue
+            raise
+
+        allowed_tools = set()
+        if allow_plot:
+            allowed_tools.add("python_plot")
+        if allow_viser:
+            allowed_tools.add("python_viser")
+        calls = [
+            c for c in (stream.local_tool_calls or [])
+            if (c.get("function") or {}).get("name") in allowed_tools
+        ]
+        if not calls or stopped() or rounds >= 2:   # 最多执行两轮工具，避免无限画图
+            break
+        rounds += 1
+        assistant = stream.assistant_message()
+        history.append(assistant)
+        msgs.append(assistant)
+
+        for call in calls:
+            args = _parse_tool_arguments(call)
+            tool_name = (call.get("function") or {}).get("name")
+            code = str(args.get("code") or "")
+            caption = str(args.get("caption") or "")
+            status("正在绘图…")
+            marks = ""
+            if tool_name == "python_viser":
+                result = pyexec.run_interactive(code, timeout=plot_timeout, caption=caption)
+                if result.ok:
+                    visitors.append(result.to_dict())
+                    marks = f"{{{{viser:{len(visitors)}}}}}"
+                status("交互视图已就绪" if result.ok else "交互绘图未成功，正在让模型修正…")
+                content = result.tool_text()
+            else:
+                result = pyexec.run(code, timeout=plot_timeout, caption=caption)
+                first_no = len(plots) + 1
+                if result.svgs:
+                    plots.extend(result.svgs)
+                status(f"已绘制 {len(result.svgs)} 张图" if result.svgs else "绘图未成功，正在让模型修正…")
+                content = result.tool_text()
+                if result.svgs:
+                    marks = "、".join(
+                        f"{{{{plot:{first_no + i}}}}}" for i in range(len(result.svgs))
+                    )
+            if marks:
+                # 告诉模型这批图的编号，它就能在正文里用 {{plot:N}} 指定插入位置
+                content += f"\n本批编号：{marks}（写在正文对应句后面即可插到该处）"
+            tool_msg = {
+                "role": "tool",
+                "tool_call_id": call.get("id") or f"call_{len(msgs)}",
+                "content": content,
+            }
+            msgs.append(tool_msg)
+            # 历史里也要有 tool 结果：否则下次请求只带 assistant.tool_calls 却没有配对结果，
+            # 官方接口会直接 400（"tool_calls must be followed by tool messages"）
+            history.append(dict(tool_msg))
+
+    # 收尾消息：如果卡在工具轮次上限，剥掉 tool_calls，避免历史里出现"有调用无结果"
+    final_msg = stream.assistant_message()
+    if final_msg.get("tool_calls"):
+        final_msg.pop("tool_calls", None)
+        final_msg.pop("reasoning_content", None)
+    stream.final_messages = history + [final_msg]
+    stream.local_plots = plots
+    stream.local_visers = visitors
+    return stream
+
+
+def _parse_tool_arguments(call: dict) -> dict:
+    """解析本地工具调用的 arguments；模型给坏 JSON 时不要把整轮对话打断。"""
+    raw = (call.get("function") or {}).get("arguments") or "{}"
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _safe_name(title: str) -> str:

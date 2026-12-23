@@ -124,7 +124,7 @@ body.side-off #burger-restore{display:flex}
 body.panel-open #head{padding-right:calc(var(--pw,340px) + 14px)}
 body.panel-open #body{padding-right:var(--pw,340px)}
 body.panel-open #st{padding-right:calc(var(--pw,340px) + 22px)}
-body.panel-open #composer{padding-right:calc(var(--pw,340px) + 26px)}
+body.panel-open #composer{padding-right:calc(var(--pw,340px) + var(--chat-pad-x))}
 #panel .p-head{height:60px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 14px 0 18px}
 #panel .p-title{font-size:14px;font-weight:700;color:var(--text)}
 #panel .p-count{font-size:12px;color:var(--text-dim)}
@@ -143,8 +143,9 @@ body.panel-open #composer{padding-right:calc(var(--pw,340px) + 26px)}
 body.empty #hero{display:flex}
 body.empty #body{display:none}
 body.empty #bottom{flex:1;justify-content:center;padding-bottom:60px}
-#composer{flex-shrink:0;padding:0 26px 8px;width:100%}
-body.empty #composer{max-width:880px;margin:0 auto;padding:0 30px 8px}
+/* 输入框与对话正文共用 --chat-pad-x：调「左右留白」时两者同步，宽度始终对齐 */
+#composer{flex-shrink:0;padding:0 var(--chat-pad-x) 8px;width:100%}
+body.empty #composer{max-width:880px;margin:0 auto;padding:0 var(--chat-pad-x) 8px}
 #attach-row{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 6px}
 #attach-row:empty{display:none}
 #quote-row{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 6px}
@@ -155,9 +156,18 @@ body.empty #composer{max-width:880px;margin:0 auto;padding:0 30px 8px}
 .quote-chip button{border:none;background:transparent;color:var(--text-dim);cursor:pointer;font-size:14px;line-height:1;padding:0;flex-shrink:0}
 .quote-chip button:hover{color:var(--danger)}
 .chip{display:flex;align-items:center;gap:6px;background:var(--surface-soft);border:1px solid var(--border);border-radius:8px;padding:4px 8px;font-size:12px;color:var(--text-soft)}
-.chip b{font-weight:500}
+.chip b{font-weight:500;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chip button{border:none;background:transparent;color:var(--text-dim);cursor:pointer;font-size:13px;line-height:1;padding:0}
 .chip button:hover{color:var(--danger)}
+.chip-thumb{width:22px;height:22px;object-fit:cover;border-radius:4px;border:1px solid var(--border);flex-shrink:0}
+/* 贴进来的图片显示成一张大缩略图，× 压在右上角，不再和文件名挤在一起 */
+.chip.img-chip{position:relative;padding:0;border:none;background:transparent;border-radius:9px;overflow:visible}
+.chip.img-chip .chip-thumb{width:54px;height:54px;border-radius:9px;border:1px solid var(--border);display:block}
+.chip.img-chip .chip-tag{position:absolute;left:3px;bottom:3px;background:rgba(20,28,42,.68);color:#fff;font-size:9px;padding:1px 4px}
+.chip.img-chip button{position:absolute;top:-5px;right:-5px;width:18px;height:18px;line-height:16px;text-align:center;
+  background:rgba(20,28,42,.72);color:#fff;border-radius:50%;font-size:13px;padding:0}
+.chip.img-chip button:hover{background:var(--danger);color:#fff}
+.chip-tag{font-size:10px;color:var(--accent);background:var(--accent-soft);border-radius:4px;padding:1px 5px;white-space:nowrap}
 .box{border:1px solid var(--border);border-radius:20px;background:var(--bg);padding:12px 16px 6px;box-shadow:0 2px 12px rgba(24,34,64,.05)}
 .box:focus-within{border-color:#dfe4ff;box-shadow:0 0 0 3px var(--accent-soft),0 2px 12px rgba(24,34,64,.05)}
 #input{display:block;width:100%;min-height:26px;border:none;outline:none;resize:none;background:transparent;color:var(--text);font-family:inherit;font-size:17px;line-height:1.55;max-height:220px;overflow-y:hidden;padding:0 2px 6px}
@@ -167,7 +177,7 @@ body.empty #composer{max-width:880px;margin:0 auto;padding:0 30px 8px}
 .bar-top .spacer{flex:1;min-width:0}
 .bar-bottom{display:flex;align-items:center;gap:8px;padding:6px 0 4px;font-size:13px;color:var(--text-soft)}
 .divider{height:1px;background:var(--border-soft);margin:0 -16px}
-.cap img{width:15px;height:15px;object-fit:contain}
+.cap img,.cap svg{width:15px;height:15px;object-fit:contain;flex-shrink:0}
 .cap{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 14px;border-radius:17px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:13.5px;cursor:pointer;white-space:nowrap}
 .cap:hover{border-color:var(--text-dim)}
 .cap.on{background:var(--accent-soft);border-color:#dde3ff;color:var(--accent)}
@@ -240,7 +250,7 @@ SHELL_BODY = r"""
     </header>
     <div id="notice"></div>
     <div id="body">
-      <div id="chat"><div id="viewport"><div id="spacer"></div></div></div>
+      <div id="chat"><div id="viewport"><div id="spacer"></div><button type="button" class="to-bottom" title="滚到底部" aria-label="滚到底部">↓</button></div></div>
     </div>
     <div id="split"></div>
     <aside id="panel">
@@ -256,7 +266,8 @@ SHELL_BODY = r"""
         <textarea id="input" rows="1" placeholder="给 DeepSeek 发送消息"></textarea>
         <div class="bar-top">
           <button class="cap" id="b-think" title="深度思考"><img src="@THINK_ON@" alt=""><span>深度思考</span></button>
-          <button class="cap" id="b-web" title="联网"><img src="@WEB_OFF@" alt=""><span>联网</span></button>
+          <button class="cap" id="b-web" title="联网搜索"><img src="@WEB_OFF@" alt=""><span>联网搜索</span></button>
+          <button class="cap" id="b-demo" title="开启/关闭交互演示（python_viser 交互几何视图）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M9 12.5l2 2 4-5"/></svg><span>交互演示</span></button>
           <span class="spacer"></span>
           <button class="icon" id="b-mic" title="按住说话"><img src="@MIC@" alt=""></button>
           <button class="icon" id="b-clip" title="添加附件"><img src="@CLIP@" alt=""></button>
@@ -324,7 +335,9 @@ function applyChatStyle(d){
 
 var CHAT_TYPES = {clear:1, welcome:1, history:1, user:1, assistant_begin:1, reasoning:1,
                   content:1, note:1, assistant_end:1, speak_state:1, error:1, scroll_end:1,
-                  notice:1};
+                  notice:1, mermaid_config:1, mermaid_chunk:1, katex_chunk:1,
+                  code_editor:1, ai_chat_status:1, ai_chat_result:1};
+// ai_chat_save 是上行消息，不需要转发到聊天页
 
 window.chrome.webview.addEventListener('message', function(e){
   var msg;
@@ -350,7 +363,7 @@ window.chrome.webview.addEventListener('message', function(e){
     case 'notice_bar': setNoticeBar(msg.data || ''); break;
     case 'panel': renderPanel(msg.data || {}); break;
     case 'panel_open': setPanel(!!msg.data); break;
-    case 'theme': document.body.classList.toggle('dark', !!(msg.data && msg.data.dark)); break;
+    case 'theme': setTheme(!!(msg.data && msg.data.dark)); break;
     case 'input_set': ShellUI.setText(msg.data || ''); break;
     case 'input_append': ShellUI.appendText(msg.data || ''); break;
     case 'input_clear': ShellUI.clear(); break;
@@ -358,7 +371,7 @@ window.chrome.webview.addEventListener('message', function(e){
     case 'recording': ShellUI.setRecording(!!msg.data); break;
     case 'set_rich': ShellUI.setRich(!!msg.data); break;
     case 'set_model': ShellUI.setModel(msg.data); break;
-    case 'set_toggle': setToggle(msg.data.key === 'thinking' ? 'b-think' : 'b-web', !!msg.data.value); break;
+    case 'set_toggle': setToggle(msg.data.key === 'thinking' ? 'b-think' : (msg.data.key === 'viser' ? 'b-demo' : 'b-web'), !!msg.data.value); break;
     case 'zoom': document.body.style.zoom = (msg.data && msg.data.zoom) || 1; break;
     case 'chat_style': applyChatStyle(msg.data || {}); break;
     case 'notice_show': $('notice').classList.toggle('on', !!msg.data); break;
@@ -369,7 +382,7 @@ window.chrome.webview.addEventListener('message', function(e){
 });
 
 function onInit(d){
-  if(d.theme === 'dark') document.body.classList.add('dark');
+  if(typeof setTheme === 'function') setTheme(d.theme === 'dark');
   $('st-right').textContent = d.data_dir || '';
   $('b-model').innerHTML = (d.models || []).map(function(m){
     return '<option value="'+m+'">'+m+'</option>';
@@ -382,6 +395,7 @@ function onInit(d){
   $('b-effort').disabled = !d.thinking;
   setToggle('b-think', !!d.thinking);
   setToggle('b-web', !!d.web);
+  setToggle('b-demo', !!d.viser);
   $('rich-box').checked = !!d.rich;
   renderSessions(d.sessions || [], d.active);
   $('title').textContent = d.title || '新对话';
@@ -582,9 +596,23 @@ function renderAttachments(items){
   box.innerHTML = '';
   items.forEach(function(a){
     var c = document.createElement('div');
-    c.className = 'chip';
-    c.innerHTML = '<b>'+esc(a.name || a.file_id)+'</b><button title="移除">×</button>';
-    c.querySelector('button').onclick = function(){ post({type:'remove_attachment', data:a.file_id}); };
+    var hasThumb = !!(a.thumb && a.thumb.indexOf('data:image/') === 0);
+    c.className = hasThumb ? 'chip img-chip' : 'chip';
+    if(hasThumb){
+      var im = document.createElement('img'); im.className='chip-thumb'; im.src=a.thumb;
+      im.alt = a.name || '图片'; im.title = a.name || '图片';
+      c.appendChild(im);
+    }else{
+      var b = document.createElement('b'); b.textContent = a.name || a.file_id || '附件';
+      c.appendChild(b);
+    }
+    if(hasThumb && (a.kind === 'modlens' || a.kind === 'vision')){
+      var tag = document.createElement('span'); tag.className='chip-tag';
+      tag.textContent = a.kind === 'modlens' ? 'ModLens' : '视觉'; c.appendChild(tag);
+    }
+    var del = document.createElement('button'); del.title='移除'; del.textContent='×';
+    del.onclick = function(){ post({type:'remove_attachment', data:a.file_id}); };
+    c.appendChild(del);
     box.appendChild(c);
   });
 }
@@ -703,6 +731,10 @@ $('b-think').onclick = function(){
 $('b-web').onclick = function(){
   var on = !this.classList.contains('on'); setToggle('b-web', on);
   post({type:'toggle', data:{key:'web', value:on}});
+};
+$('b-demo').onclick = function(){
+  var on = !this.classList.contains('on'); setToggle('b-demo', on);
+  post({type:'toggle', data:{key:'viser', value:on}});
 };
 $('b-model').onchange = function(){ post({type:'model', data:this.value}); };
 $('b-effort').onchange = function(){ post({type:'effort', data:this.value}); };

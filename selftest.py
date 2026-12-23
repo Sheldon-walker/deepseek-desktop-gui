@@ -1186,6 +1186,562 @@ def t_config_env_user_override(base: str) -> str:
     return "用户新设 Key 落盘；未改动的 base_url 仍还原磁盘原值"
 
 
+@case("绘图：函数图像出 SVG，渐近线自动断开")
+def _case_plot_function(base: str) -> str:
+    from dskit import pyexec
+
+    res = pyexec.run(
+        "\n".join(
+            [
+                "import math",
+                "import dsplot as dp",
+                "dp.figure(title='tan', ylim=(-6, 6))",
+                "dp.fplot(lambda x: math.tan(x), -6.28, 6.28, 600)",
+                "dp.show()",
+            ]
+        )
+    )
+    assert res.error == "", res.error
+    assert len(res.svgs) == 1, len(res.svgs)
+    svg = res.svgs[0]
+    assert svg.startswith("<svg") and svg.endswith("</svg>")
+    assert svg.count("<polyline") >= 4, svg.count("<polyline")
+    return f"SVG {len(svg)} 字节，渐近线断成 {svg.count('<polyline')} 段"
+
+
+@case("绘图：几何图等比例，直角标记不封口")
+def _case_plot_geometry(base: str) -> str:
+    from dskit import pyexec
+
+    res = pyexec.run(
+        "\n".join(
+            [
+                "import dsplot as dp",
+                "dp.figure(width=460, height=460, grid=False, equal=True)",
+                "dp.polygon([(0,0),(4,0),(0,3)])",
+                "dp.angle((0,0),(4,0),(0,3), r=0.5, label='90°')",
+                "dp.show()",
+            ]
+        )
+    )
+    assert res.error == "", res.error
+    svg = res.svgs[0]
+    assert 'width="460" height="460"' in svg
+    # 直角标记必须是开口折线；只有三角形本体是 polygon
+    assert svg.count("<polygon") == 1, svg.count("<polygon")
+    assert "<polyline" in svg and "90°" in svg
+    return "等比例视口正确，直角标记为开口折线"
+
+
+@case("绘图：自由画布 + 任意路径，坐标自己算")
+def _case_plot_canvas(base: str) -> str:
+    from dskit import pyexec
+
+    res = pyexec.run(
+        "\n".join(
+            [
+                "import dsplot as dp",
+                "dp.canvas(400, 300, caption='图 1 自由画布')",
+                "dp.line(20, 20, 380, 280)",
+                "dp.path([('M', 40, 260), ('C', 120, 120, 260, 380, 340, 60)])",
+                "dp.ellipse(200, 150, 60, 30)",
+                "dp.dot(200, 150, 4)",
+                "dp.text(200, 40, 'H_2O', size=14)",
+                "dp.show()",
+            ]
+        )
+    )
+    assert res.error == "", res.error
+    svg = res.svgs[0]
+    assert "<path" in svg and "<ellipse" in svg and "<polyline" in svg
+    assert "图 1 自由画布" in svg
+    # canvas 是自由画布：不应该出现坐标轴与刻度
+    assert 'stroke-opacity="0.55"' not in svg
+    return f"{len(svg)} 字节，含路径/椭圆/文本，无坐标轴"
+
+
+@case("绘图：y 向下画布不左右镜像（左文右图布局）")
+def _case_plot_canvas_no_mirror(base: str) -> str:
+    """回归：canvas 用 y 向下坐标（ylim=(高,0)），跨度 y1-y0 为负，
+    若 _fit 里直接除会算出负缩放比、把 x 轴镜像反掉——文字跑到右边、图形跑到左边。"""
+    from dskit import pyexec
+
+    res = pyexec.run(
+        "\n".join(
+            [
+                "import dsplot as dp",
+                "dp.canvas(400, 300, caption='左文右图')",
+                "dp.text(20, 20, '左标题', size=14)",
+                "dp.rect(220, 30, 160, 200)",      # 右侧放一个矩形当"图"
+                "dp.show()",
+            ]
+        )
+    )
+    assert res.error == "", res.error
+    svg = res.svgs[0]
+
+    import re
+    # 标题"左标题"应落在画布左半区（x < 200），而不是被镜像到右边
+    tm = re.search(r'<text[^>]*>([^<]*左标题[^<]*)</text>', svg)
+    assert tm is not None, "找不到'左标题'文本"
+    tx = float(re.search(r'x="([\d.]+)"', tm.group(0)).group(1))
+    assert tx < 200.0, f"标题被镜像到 x={tx}"
+    # 右侧矩形也应落在右半区（x > 200）
+    rm = re.search(r'<rect[^>]*>', svg)
+    assert rm is not None, "找不到矩形"
+    rx = float(re.search(r'x="([\d.]+)"', rm.group(0)).group(1))
+    assert rx > 200.0, f"矩形跑到左边 x={rx}"
+    return f"标题 x={tx:.0f}（左），矩形 x={rx:.0f}（右），无镜像"
+
+
+@case("绘图：文本上下标与希腊字母")
+def _case_plot_richtext(base: str) -> str:
+    from dskit import dsplot as dp
+
+    html = dp._rich_text(0, 0, "F_1=\\mu mg\\cos\\theta", 13, "#000")
+    assert 'baseline-shift="sub"' in html, html
+    assert "μ" in html and "θ" in html, html
+    up = dp._rich_text(0, 0, "x^2", 13, "#000")
+    assert 'baseline-shift="super"' in up, up
+    return "下标 / 上标 / 希腊字母均正确"
+
+
+@case("绘图：图论图默认教材风（无坐标轴、带图注）")
+def _case_plot_graph_style(base: str) -> str:
+    from dskit import pyexec
+
+    res = pyexec.run(
+        "\n".join(
+            [
+                "import dsplot as dp",
+                "dp.figure(width=520, height=360, caption='红边=最小生成树边')",
+                "dp.graph({'A': (0, 0), 'B': (0, 3), 'C': (2, 0), 'D': (2, 3)},",
+                "         [('A','B',3),('B','D',2,{'hi':True,'badge':1}),('A','C',2)])",
+                "dp.show()",
+            ]
+        )
+    )
+    assert res.error == "", res.error
+    svg = res.svgs[0]
+    assert 'stroke-opacity="0.55"' not in svg, "图论图不该画坐标轴"
+    assert "红边=最小生成树边" in svg
+    # 节点和圈号现在都输出 <ellipse>（非等比例时也才对得上数据坐标）
+    assert svg.count("<ellipse") == 5, svg.count("<ellipse")   # 4 个节点 + 1 个圈号
+    return "无坐标轴，图注与圈号都在"
+
+
+@case("绘图：对数坐标按数量级打刻度")
+def _case_plot_log(base: str) -> str:
+    from dskit import pyexec
+
+    res = pyexec.run(
+        "\n".join(
+            [
+                "import dsplot as dp",
+                "dp.figure(width=480, height=360, yscale='log')",
+                "dp.plot([1, 10, 100, 1000], [1, 100, 10, 10000])",
+                "dp.show()",
+            ]
+        )
+    )
+    assert res.error == "", res.error
+    svg = res.svgs[0]
+    for tick in ("1", "10", "100", "1000"):
+        assert f">{tick}</text>" in svg, tick
+    return "1/10/100/1000 刻度齐全"
+
+
+@case("绘图：$...$ 标注交给前端 KaTeX 排真排版")
+def _case_plot_katex_label(base: str) -> str:
+    from dskit import pyexec
+
+    res = pyexec.run(
+        "\n".join(
+            [
+                "import dsplot as dp",
+                "dp.figure(width=420, height=320, title='$y=x^2$', caption='面积 $S=\\\\frac{4}{3}$')",
+                "dp.text(1, 2, r'$A(1,0)$', size=13)",
+                "dp.text(1, 1, '普通 _文本', size=13)",
+                "dp.show()",
+            ]
+        )
+    )
+    assert res.error == "", res.error
+    svg = res.svgs[0]
+    assert svg.count('class="kxfig"') == 3, svg.count('class="kxfig"')   # 标题 + 标注 + 图注
+    assert 'data-tex="$y=x^2$"' in svg
+    # 降级文本要留着：JS 没跑起来（或 KaTeX 未就绪）时仍然能看
+    assert 'class="kxfig-fb"' in svg
+    assert "frac" not in svg.split('class="kxfig-fb"')[1][:80]
+    # 不带 $ 的仍走轻量标记，不产生 foreignObject 占位
+    assert svg.count('class="kxfig"') == 3
+    return "3 处转 foreignObject 占位，降级文本已去 LaTeX 记号"
+
+
+@case("绘图：坐标带多余分量不会让面片静默消失")
+def _case_plot_extra_dim(base: str) -> str:
+    from dskit import pyexec
+
+    # 模型经常把深度一起放进点里：(x, y, depth)。以前解包失败会把整块跳过，
+    # 结果"执行成功但没有面"——曲面直接消失且不给任何提示。
+    res = pyexec.run(
+        "\n".join(
+            [
+                "import dsplot as dp",
+                "dp.canvas(300, 300)",
+                "dp.polygon([(10, 10, 9), (200, 10, 9), (200, 200, 9)], fill='#88aaff')",
+                "dp.show()",
+            ]
+        )
+    )
+    assert res.error == "", res.error
+    assert "<polygon" in res.svgs[0], "三元组坐标没有画出面片"
+
+    bad = pyexec.run("\n".join(["import dsplot as dp", "dp.canvas(200,200)",
+                                 "dp.polygon(['oops', 'nope'])", "dp.show()"]))
+    assert bad.svgs, bad.error
+    assert "polygon 的点不是" in bad.stdout, bad.stdout
+    return "多余分量可用；坏坐标会给出可读告警"
+
+
+@case("绘图沙箱：拒绝文件/网络/动态执行")
+def _case_plot_sandbox(base: str) -> str:
+    from dskit import pyexec
+
+    bad = [
+        "import os",
+        "import subprocess",
+        "open('x.txt','w')",
+        "eval('1+1')",
+        "().__class__.__bases__",
+        "__import__('os')",
+    ]
+    blocked = 0
+    for code in bad:
+        res = pyexec.run(code)
+        assert res.error, f"未被拦截：{code}"
+        assert not res.svgs
+        blocked += 1
+    return f"{blocked} 类危险操作全部被 AST 白名单拦截"
+
+
+@case("绘图沙箱：死循环按超时中断")
+def _case_plot_timeout(base: str) -> str:
+    from dskit import pyexec
+
+    start = time.time()
+    res = pyexec.run("\n".join(["i = 0", "while True:", "    i += 1"]), timeout=1)
+    cost = time.time() - start
+    assert res.error and "中断" in res.error, res.error
+    assert cost < 6, cost
+    return f"{cost:.1f}s 中断"
+
+
+@case("配置：Python 绘图默认开启，超时值被钳制")
+def _case_plot_config(base: str) -> str:
+    cfg = Config()
+    assert cfg.py_plot_enabled is True
+    cfg2 = Config.from_dict({"py_plot_enabled": False, "py_plot_timeout": 9999})
+    assert cfg2.py_plot_enabled is False
+    assert 2.0 <= cfg2.py_plot_timeout <= 60.0, cfg2.py_plot_timeout
+    assert "py_plot_enabled" in Config().to_dict()
+    return "默认开启、可关闭、超时钳制在 2-60s"
+
+
+@case("工具调用：tool_calls 与 tool 结果成对进入 API 消息")
+def _case_tool_messages(base: str) -> str:
+    from dskit.client import ChatStream
+    from dskit.session import Session
+
+    client = make_client(base)
+    stream = ChatStream(client, {})
+    stream._absorb_local_tool_calls(
+        [{"index": 0, "id": "call_1", "type": "function",
+          "function": {"name": "python_plot", "arguments": '{"code":"im'}}]
+    )
+    stream._absorb_local_tool_calls(
+        [{"index": 0, "function": {"arguments": 'port dsplot"}'}}]
+    )
+    stream.text = "画图"
+    msg = stream.assistant_message()
+    assert msg["tool_calls"][0]["id"] == "call_1"
+    args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+    assert args["code"] == "import dsplot", args
+
+    sess = Session()
+    sess.add_user("画个图")
+    sess.add_assistant(msg)
+    sess.add_assistant({"role": "tool", "tool_call_id": "call_1", "content": "已生成 1 张图"})
+    sess.add_assistant({"role": "assistant", "content": "好了"})
+    api = sess.to_api_messages("sys")
+    assert [m["role"] for m in api] == ["system", "user", "assistant", "tool", "assistant"]
+    assert api[3]["tool_call_id"] == api[2]["tool_calls"][0]["id"]
+    return "分片 arguments 合并正确，tool 消息与调用 id 对齐"
+
+
+@case("交互绘图：python_viser 场景/滑块/KaTeX 标注")
+def test_pyviser_channel(base):
+    from dskit import pyexec, viser_channel, viser_html
+
+    code = r'''
+import dsvis as dv
+import math
+r = dv.param('半径', 1.0, 0.3, 2.0, 0.1)
+dv.canvas(mode='3d', caption=r'球面 $R=1$')
+dv.surface(lambda u, v: (r * math.sin(v) * math.cos(u), r * math.sin(v) * math.sin(u), r * math.cos(v)),
+           (0, 2 * math.pi), (0, math.pi), nu=8, nv=12, name='球面')
+dv.curve3d([(math.cos(t), math.sin(t), 0) for t in [i * 0.1 for i in range(63)]],
+           color=(220, 100, 60), width=2.0, name='截线')
+dv.panel(r'半径 $R=1$')
+dv.show()
+'''
+    caption = "自测：交互球面"
+    result = pyexec.run_interactive(code, caption=caption)
+    assert result.ok, result.error
+    assert result.url.startswith("http://127.0.0.1:")
+    fig = viser_channel.get_figure(code, caption)
+    assert "半径" in fig.controls, "参数滑块没有生成"
+    fig.controls["半径"].value = 1.6
+    time.sleep(0.8)
+    assert abs(fig.params["半径"] - 1.6) < 1e-6, "滑块变化没有触发重算"
+    panel = viser_html.panel_html([("dv-cap", r"半径 $R=1.6$")])
+    assert "renderMixed" in panel and "data-kx" in panel, "KaTeX 混排面板缺失"
+    assert "katex" in panel.lower(), "KaTeX 引擎未内嵌"
+    viser_channel.close_all()
+    return f"URL={result.url} 滑块重算 OK，KaTeX 面板 OK"
+
+
+@case("聊天页：交互图卡不能吞掉整条助手回复")
+def test_chat_viser_card_render(base):
+    """回归：viserCard 漏写字符串拼接会让 querySelector('iframe') 抛异常，
+    而 handle() 曾把异常全吞掉，导致助手消息整条消失（只剩用户气泡）。"""
+    import subprocess
+    import tempfile
+
+    from ui.chat_html import CHAT_HTML
+
+    mock = """<script>
+window.chrome={webview:{_ls:[],addEventListener:function(t,c){this._ls.push(c)},postMessage:function(){}}};
+</script>"""
+    inject = """<script>setTimeout(function(){
+var d={type:'history',data:{model:'test',cny_rate:7.1,messages:[
+  {role:'user',content:'画个交互图',index:0},
+  {role:'assistant',content:'这是正文，必须可见。 {{viser:1}}',model:'test',index:1,
+   visers:[{url:'http://127.0.0.1:1/',caption:'交互视图'}]}
+]}};
+window.chrome.webview._ls.forEach(function(cb){cb({data:d});});
+},300);</script>"""
+    edge = next((p for p in (
+        r"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+        r"C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+    ) if Path(p).exists()), "")
+    assert edge, "找不到 Edge，无法验证聊天页渲染"
+    fd, path = tempfile.mkstemp(suffix=".html")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(mock + CHAT_HTML + inject)
+        proc = subprocess.run(
+            [edge, "--headless=new", "--disable-gpu", "--no-first-run",
+             "--virtual-time-budget=5000", "--dump-dom", Path(path).as_uri()],
+            capture_output=True, text=True, timeout=40,
+        )
+        dom = proc.stdout
+        assert 'data-role="assistant"' in dom, "助手消息没有被渲染（整条被异常吞掉）"
+        assert "这是正文，必须可见" in dom, "助手正文丢失"
+        assert "viser-wrap" in dom and "<iframe" in dom, "交互图卡没有生成 iframe"
+    finally:
+        Path(path).unlink(missing_ok=True)
+    return "助手正文与交互图卡均正常渲染"
+
+
+@case("聊天页：KaTeX 缺席时公式降级，不露 $ 货币符号")
+def test_katex_fallback(base):
+    from ui.chat_html import CHAT_HTML
+
+    assert "function texFallback" in CHAT_HTML, "缺少公式降级函数"
+    assert "if(!KX.ready || !window.katex) return;" not in CHAT_HTML.split("function bindMath")[1].split("// ---------------- Mermaid")[0], \
+        "bindMath 仍在引擎缺席时提前返回，占位不会创建"
+    # 降级规则覆盖：上下标 / 分式 / 希腊字母 / 符号
+    import re
+    js = CHAT_HTML
+    m = re.search(r"var KX_SUP = \{([^}]*)\}", js)
+    assert m and "⁰" in m.group(1) and "ⁿ" in m.group(1), "上标映射缺失"
+    m = re.search(r"var KX_GREEK = \{([^}]*)\}", js)
+    assert m and "alpha" in m.group(1) and "π" in m.group(1), "希腊字母映射缺失"
+    assert "\\frac\\{([^{}]*)\\}\\{([^{}]*)\\}" in js, "分式降级缺失"
+    return "降级文本 + 占位创建均就位"
+
+
+@case("交互绘图：鼠标拖点触发重算")
+def test_viser_drag_point(base):
+    from dskit import pyexec, viser_channel
+
+    code = r'''
+import dsvis as dv, math
+P = dv.dragged('P', default=(1.2, 0.7, 0))
+dv.canvas(mode='3d', caption='拖点')
+dv.surface(lambda u,v: (math.cos(u), math.sin(u), v), (0, 6.28), (-1, 1), nu=8, nv=6)
+dv.drag_point(P, name='P')
+dv.show()
+'''
+    result = pyexec.run_interactive(code, caption='拖拽自测')
+    assert result.ok, result.error
+    fig = viser_channel.get_figure(code, '拖拽自测')
+    assert fig.error == '', fig.error
+    assert "交互" in viser_channel._PANEL_LABEL, "Viser 面板标题未中文化"
+    # 模拟拖拽回调写入新坐标再重算：节点与手柄必须复用，不能中途 remove。
+    before = dict(fig._node_map)
+    handle = fig._drag_handles['P']
+    cb = handle._impl.drag_cb[0].callback
+
+    class Ev:
+        def __init__(self, phase, pos):
+            self.phase = phase
+            self.end_position = pos
+
+    cb(Ev('start', (1.25, 0.75, 0.0)))
+    cb(Ev('update', (2.05, 0.35, 0.1)))
+    cb(Ev('end', (2.05, 0.35, 0.1)))
+    assert fig.error == '', fig.error
+    assert abs(fig.params['__drag__P.x'] - 2.0) < 1e-6, "拖拽未保留抓取偏移"
+    assert fig._drag_handles['P'] is handle, "拖动手柄被重建，手势会被掐断"
+    assert set(fig._node_map) == set(before), "增量重绘改变了场景节点集合"
+    for label, node in before.items():
+        assert fig._node_map[label] is node, label + " 被重建"
+    viser_channel.close_all()
+    return "drag_point 绑定 + 增量重绘 + 中文面板 OK"
+
+
+@case("外壳消息：viser_action 与块 finalize 参数对齐")
+def test_shell_viser_wiring(base):
+    from ui import shell_html, shell_ui, window
+
+    assert "viser_action" in Path("ui/window.py").read_text(encoding="utf-8").split(
+        "def _on_web_message")[1].split("def _export_mermaid_svg")[0], \
+        "外壳消息处理未分发 viser_action"
+    import inspect
+    for cls in (shell_ui.JsBlock,):
+        params = inspect.signature(cls.finalize).parameters
+        assert "visers" in params, f"{cls.__name__}.finalize 缺 visers 参数"
+    from ui.chat_view import AssistantBlock
+    assert "visers" in inspect.signature(AssistantBlock.finalize).parameters, \
+        "AssistantBlock.finalize 缺 visers 参数"
+    return "按钮分发与 finalize 签名一致"
+
+
+@case("聊天页：长内容时一键到底按钮")
+def test_to_bottom_button(base):
+    from ui.chat_html import CHAT_HTML
+    from ui.shell_html import SHELL_HTML
+
+    assert "class=\"to-bottom\"" in CHAT_HTML, "聊天页缺一键到底按钮"
+    assert "class=\"to-bottom\"" in SHELL_HTML, "外壳页缺一键到底按钮"
+    assert "function updateToBottom" in CHAT_HTML, "缺按钮显隐逻辑"
+    assert "e.target.closest('.to-bottom')" in CHAT_HTML, "按钮没有点击绑定"
+    return "两种页面均含按钮与显隐/点击逻辑"
+
+
+@case("演示开关 + 交互图可改代码本地重绘")
+def test_demo_toggle_and_code_editor(base):
+    from dskit.config import Config
+    from ui.chat_html import CHAT_HTML
+    from ui.shell_html import SHELL_HTML
+
+    cfg = Config()
+    assert cfg.viser_enabled is False, "交互几何默认应关闭，点演示才开"
+    cfg.viser_enabled = True
+    cfg.normalize()
+    assert cfg.viser_enabled is True
+    assert "function openCodeEditor" in CHAT_HTML and "type:'viser_rerun'" in CHAT_HTML
+    assert 'data-vis-act="edit"' in CHAT_HTML
+    assert 'data-vis-act="embed"' not in CHAT_HTML, "内嵌窗口按钮应删掉"
+    # 「助手」是可多轮对话的，不是一句话直接改代码
+    for token in ("type:'ai_chat'", "ai_chat_result", "function applyAiChatResult",
+                  "class=\"ai-head\">助手", "ai-apply", "ds-close"):
+        assert token in CHAT_HTML, token + " 助手对话区缺失"
+    assert "ai-input" in CHAT_HTML, "助手输入框缺失"
+    assert "aiAddImage" in CHAT_HTML and "addEventListener('paste'" in CHAT_HTML, "不支持粘贴截图"
+    assert "ai-img" not in CHAT_HTML and "ai-file" not in CHAT_HTML, "助手里多余的图片按钮应删掉"
+    # 主输入框的附件/粘贴入口照旧保留
+    assert "ta.addEventListener('paste'" in SHELL_HTML and "b-clip" in SHELL_HTML, \
+        "主输入框的粘贴/附件入口不能删"
+    for gone in ("让 AI 改", "不会写代码", "例如：把椭圆", "dsButton('取消'", "ai_edit_result"):
+        assert gone not in CHAT_HTML, gone + " 应已移除"
+    assert "case 'demo_open'" not in CHAT_HTML, "演示模板面板不该还在"
+    shell = SHELL_HTML
+    assert "msg.data.key === 'viser' ? 'b-demo'" in shell, "开关状态没回传按钮"
+    assert "#b-demo.on" not in shell, "演示按钮不该用单独的强色，会和另外两个开关不和谐"
+    assert "type:'toggle', data:{key:'viser'" in shell, "演示按钮没发开关消息"
+    assert "<span>联网搜索</span>" in shell and "<span>交互演示</span>" in shell, "按钮文案没改"
+    assert "ai_chat_status:1" in shell, "助手对话消息没转发到聊天页"
+    win = Path("ui/window.py").read_text(encoding="utf-8")
+    for token in ("def _on_viser_change", "allow_viser", 'key == "viser"', "def _on_viser_rerun",
+                  "def _ai_chat_reply", "def _on_ai_chat", "ai_chat_done", "ai_chat=lambda",
+                  "open_viser_preview", "def _bridge_rerun", "model_supports_vision"):
+        assert token in win, token + " 未接上"
+    bridge = Path("ui/viser_bridge.py").read_text(encoding="utf-8")
+    for token in ("'/ai_chat'", "'/rerun'", "<iframe", "改代码", "class=\"ai-head\">助手",
+                  "id=\"close\"", "ai_chat: Callable", "images"):
+        assert token in bridge, token + " 桥接页缺失"
+    assert "'/ai_edit'" not in bridge, "旧的一次性改代码接口应删掉"
+    assert "img-btn" not in bridge and 'id="file"' not in bridge, "桥接页多余的图片按钮应删掉"
+    assert "addEventListener('paste'" in bridge, "桥接页不能粘贴截图"
+    # 助手给完整代码后自动替换代码框；回复里的 $...$ 要过 KaTeX
+    assert "applyAiChatResult" in CHAT_HTML and "bindMath(el)" in CHAT_HTML, "助手回复没渲染公式"
+    assert "c.value = d.code" in CHAT_HTML and "应用这段代码" not in CHAT_HTML, "新代码没有自动替换"
+    assert "renderMixed" in bridge and "__KATEX_CSS__" in bridge, "桥接页助手回复没渲染公式"
+    assert "document.getElementById('code').value=d.code" in bridge, "桥接页新代码没自动替换"
+    assert "img-chip" in SHELL_HTML and ".chip.img-chip .chip-thumb" in SHELL_HTML, "贴图缩略图没改成大卡片"
+    win_src = Path("ui/window.py").read_text(encoding="utf-8")
+    assert 'opts: dict = {"temperature": 0.3, "thinking": False}' in win_src, \
+        "助手改代码不该设 max_tokens 上限"
+    assert "代码输出被截断" in win_src, "截断没有明确提示"
+    assert "严禁写「...」" in win_src, "没有要求助手输出完整代码"
+    # text(color=) 兼容 + 助手对话持久化
+    vis = Path("dskit/dsvis.py").read_text(encoding="utf-8")
+    assert "color: Any = \"\", **_extra: Any" in vis, "dv.text(color=) 会让 AI 代码崩掉"
+    for token in ("ai_chat_save", "aiSaveChat", "def _save_viser_chat", 'kind == "ai_chat_save"'):
+        assert token in CHAT_HTML or token in win_src, token + " 对话持久化没接上"
+    assert "chat:chat" in CHAT_HTML, "改代码按钮没带上对话历史"
+    assert '"chat": (data or {}).get("chat")' in win_src, "编辑弹窗没拿到对话历史"
+    assert "'/chat_save'" in bridge and "__CHAT__" in bridge, "桥接页对话没持久化"
+    channel = Path("dskit/viser_channel.py").read_text(encoding="utf-8")
+    assert "configure_theme(show_share_button=False)" in channel, "Share 按钮没隐藏"
+    return "交互演示开关 + 助手多轮对话（可发图、放大/独立网页同步）+ Share 已隐藏"
+
+
+@case("几何画板式交互：约束拖动 / 轨迹 / 动画 / 点击展开")
+def test_geom_interactions(base):
+    from dskit import dsvis
+    from dskit.pyexec import VISER_TOOL_SPEC
+
+    dsvis.reset()
+    dsvis.param('t', 0.0, 0.0, 6.28, 0.02, animate=True, speed=20)
+    dsvis.drag_point((1, 1, 0), name='P',
+                     constrain=lambda x, y, z: (x, y, 0.0), clickable=True)
+    dsvis.track('P', max_points=25)
+    dsvis.text('P', (1, 1, 0))
+    sc = dsvis.show()
+    assert sc.node_labels and sc.node_labels[0]['text'] == 'P'
+    assert sc.param_specs['t']['animate'] is True
+    assert sc.param_specs['t']['speed'] == 20.0
+    assert sc.draggables[0]['constrain'](2, 3, 9) == (2, 3, 0.0)
+    assert sc.draggables[0]['clickable'] is True
+    assert sc.tracks and sc.tracks[0]['max_points'] == 25
+    dsvis.reset()
+    assert dsvis.toggled('A', default=False) is False
+    dsvis._param_values['__click__A'] = 1.0
+    assert dsvis.toggled('A') is True
+    spec = str(VISER_TOOL_SPEC)
+    for token in ('constrain', 'track', 'clickable', 'toggled', 'animate', '思维导图', 'dv.text'):
+        assert token in spec, token + ' 没写进工具说明'
+    channel = Path('dskit/viser_channel.py').read_text(encoding='utf-8')
+    for token in ('_constraints', '_collect_tracks', '_start_anim', '_add_node_labels',
+                  'handle.on_click', '__click__', '_anim_updating'):
+        assert token in channel, token + ' 渲染器未接上'
+    return '约束拖动/轨迹/动画/点击展开由 AI 自由组合，无内置导图模板'
+
+
 def main() -> int:
     os.environ.pop("HTTP_PROXY", None)
     os.environ.pop("HTTPS_PROXY", None)

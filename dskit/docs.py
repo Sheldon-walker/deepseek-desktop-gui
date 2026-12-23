@@ -43,6 +43,10 @@ class FileRef:
     local_path: str = ""
     chars: int = 0          # 本地预览抽到的字数（拿不到就是 0）
     preview: str = ""       # 本地预览前 300 字
+    # ModLens / 原生视觉：图片本地缩略图 data URI，仅用于界面展示，不发给官方 API
+    thumb: str = ""
+    vision_kind: str = ""   # ""=普通文件 / "vision"=原生视觉直传 / "modlens"=已解析为证据
+    vision_text: str = ""   # ModLens 结构化证据文本（注入对话的 text part）
 
     @classmethod
     def from_api(cls, raw: dict, *, local_path: str = "") -> "FileRef":
@@ -203,6 +207,34 @@ def local_text(path: str | Path, *, max_chars: int = 20000) -> str:
     except Exception:  # 本地抽取永远不该阻断主流程
         return ""
     return ""
+
+
+def image_thumb_uri(path: str | Path, *, max_side: int = 72) -> str:
+    """图片缩略图 data URI（等比缩放，仅界面展示）。无 PIL 时回退原图 base64。"""
+    import base64
+    import io
+    import mimetypes
+
+    p = Path(path)
+    mime = mimetypes.guess_type(p.name)[0] or "image/png"
+    try:
+        from PIL import Image
+
+        with Image.open(p) as img:
+            img = img.convert("RGBA")
+            w, h = img.size
+            scale = max_side / max(1, max(w, h))
+            if scale < 1:
+                img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+            buf = io.BytesIO()
+            img.save(buf, "PNG", optimize=True)
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        try:
+            raw = p.read_bytes()
+            return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+        except OSError:
+            return ""
 
 
 def attach_preview(ref: FileRef, path: str | Path) -> FileRef:

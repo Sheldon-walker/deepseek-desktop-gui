@@ -9,13 +9,16 @@ from __future__ import annotations
 import json
 import time
 import webbrowser
+from datetime import datetime
+from tkinter import filedialog
 
 import customtkinter as ctk
 
+from dskit import pyexec
 from dskit.config import data_dir
 from dskit.usage import Usage
 
-from . import theme, wv2
+from . import katex_asset, mermaid_asset, theme, wv2
 from .chat_html import CHAT_HTML
 
 C = theme.COLORS
@@ -76,7 +79,7 @@ class WebAssistantBlock:
         self.view._send("note", {"id": self.msg_id, "text": note})
 
     # ---------- 收尾 ----------
-    def finalize(self, *, citations=None, footer: str = "", cost_text: str = "") -> None:
+    def finalize(self, *, citations=None, footer: str = "", cost_text: str = "", plots=None, visers=None) -> None:
         self._finished = True
         self.view._send(
             "assistant_end",
@@ -88,6 +91,8 @@ class WebAssistantBlock:
                 "citations": citations or [],
                 "footer": footer,
                 "cost": cost_text,
+                "plots": list(plots or []),
+                "visers": list(visers or []),
                 "regen": True,
                 "error": False,
             },
@@ -148,6 +153,7 @@ class WebChatView(ctk.CTkFrame):
         on_show_sources=None,
         on_speak_selection=None,
         on_add_quote=None,
+        on_viser_action=None,
     ) -> None:
         super().__init__(master, fg_color=C["bg"], corner_radius=0)
         self.on_speak = on_speak
@@ -159,6 +165,7 @@ class WebChatView(ctk.CTkFrame):
         self.on_show_sources = on_show_sources
         self.on_speak_selection = on_speak_selection
         self.on_add_quote = on_add_quote
+        self.on_viser_action = on_viser_action
 
         self.zoom = 1.0
         self._msg_id = 0
@@ -264,6 +271,10 @@ class WebChatView(ctk.CTkFrame):
         d = msg.get("data")
         if t == "web_ready":
             self._html_ready = True
+            app = self.winfo_toplevel()
+            enabled = bool(getattr(getattr(app, "cfg", None), "mermaid_enabled", True))
+            mermaid_asset.push_mermaid(self._send, enabled)
+            katex_asset.push_katex(self._send)
             self._apply_theme()
             self._flush()
         elif t == "copy":
@@ -304,6 +315,53 @@ class WebChatView(ctk.CTkFrame):
                 pass
         elif t == "expand_history":
             self.render_history(self._full_msgs, model=self._full_model, cny_rate=getattr(self, "_cny_rate", 7.10))
+        elif t == "mermaid_export":
+            self._export_mermaid_svg(d)
+        elif t == "toggle" and isinstance(d, dict) and d.get("key") == "viser":
+            app = self.winfo_toplevel()
+            if hasattr(app, "_on_viser_change"):
+                app._on_viser_change(bool(d.get("value")))
+        elif t == "viser_action":
+            if self.on_viser_action and isinstance(d, dict):
+                self.on_viser_action(str(d.get("act") or ""), d)
+        elif t == "ai_edit":
+            app = self.winfo_toplevel()
+            if hasattr(app, "_on_ai_edit") and isinstance(d, dict):
+                app._on_ai_edit(d)
+        elif t == "ai_chat":
+            app = self.winfo_toplevel()
+            if hasattr(app, "_on_ai_chat") and isinstance(d, dict):
+                app._on_ai_chat(d)
+        elif t == "ai_chat_save":
+            app = self.winfo_toplevel()
+            if hasattr(app, "_save_viser_chat") and isinstance(d, dict):
+                app._save_viser_chat(d)
+        elif t == "viser_rerun":
+            app = self.winfo_toplevel()
+            if hasattr(app, "_on_viser_rerun") and isinstance(d, dict):
+                app._on_viser_rerun(d)
+
+    def _export_mermaid_svg(self, data) -> None:
+        svg = str((data or {}).get("svg") or "")
+        if not svg or "<svg" not in svg:
+            return
+        name = "plot" if str((data or {}).get("name") or "") == "plot" else "mermaid"
+        self.after(0, lambda: self._do_export_mermaid_svg(svg, name))
+
+    def _do_export_mermaid_svg(self, svg: str, name: str = "mermaid") -> None:
+        label = "Python 绘图" if name == "plot" else "Mermaid 图表"
+        initial = name + "-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".svg"
+        try:
+            path = filedialog.asksaveasfilename(
+                parent=self, title=f"导出{label}为 SVG",
+                defaultextension=".svg", initialfile=initial,
+                filetypes=[("SVG 矢量图", "*.svg"), ("所有文件", "*.*")],
+            )
+            if path:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(svg)
+        except (OSError, ValueError):
+            pass
 
     def _apply_theme(self) -> None:
         if self._wv:
@@ -378,7 +436,10 @@ class WebChatView(ctk.CTkFrame):
 
     def add_user(self, content, *, attachments=None, msg_index=None, quotes=None) -> None:
         text = content if isinstance(content, str) else _content_text(content)
-        files = [{"name": a.get("name"), "file_id": a.get("file_id")} for a in (attachments or [])]
+        files = [{
+            "name": a.get("name"), "file_id": a.get("file_id"),
+            "thumb": a.get("thumb") or "", "kind": a.get("kind") or "",
+        } for a in (attachments or [])]
         self._send("user", {
             "id": "u" + str(self._msg_id), "text": text, "files": files,
             "quotes": quotes or [], "index": msg_index,
@@ -409,21 +470,57 @@ class WebChatView(ctk.CTkFrame):
         self._blocks.clear()
         self._last_assistant = None
         msgs: list[dict] = []
-        for idx, m in enumerate(messages):
+        # 工具轮次在实时视图里是合并成一条消息展示的，历史回放也照此合并：
+        # 中间那条 assistant.tool_calls 的引导语并入最终回复，tool 结果不单独显示。
+        # 保留原始 index，删除/编辑仍能对准 session.messages 的真实下标。
+        pairs: list[tuple[int, dict]] = []
+        carry = ""
+        for i, m in enumerate(messages):
+            role = m.get("role")
+            if role == "tool":
+                continue
+            if role == "assistant" and m.get("tool_calls"):
+                lead = _content_text(m.get("content") or "").strip()
+                if lead:
+                    carry = (carry + "\n\n" + lead).strip() if carry else lead
+                continue
+            if role == "assistant" and carry:
+                merged = dict(m)
+                body = _content_text(merged.get("content") or "").strip()
+                merged["content"] = (carry + "\n\n" + body).strip() if body else carry
+                carry = ""
+                pairs.append((i, merged))
+                continue
+            pairs.append((i, m))
+        for idx, m in pairs:
             role = m.get("role")
             if role == "user":
                 content = m.get("content")
                 files = []
                 if isinstance(content, list):
-                    files = [
-                        {"name": p.get("_name") or p.get("name") or p.get("file_id"), "file_id": p.get("file_id")}
-                        for p in content
-                        if isinstance(p, dict) and p.get("type") == "file"
-                    ]
-                    content = "\n".join(
-                        str(p.get("text") or "") for p in content
-                        if isinstance(p, dict) and p.get("type") == "text"
-                    )
+                    files = []
+                    text_parts = []
+                    for p in content:
+                        if not isinstance(p, dict):
+                            continue
+                        ptype = p.get("type")
+                        if ptype == "file":
+                            files.append({
+                                "name": p.get("_name") or p.get("file_id"),
+                                "file_id": p.get("file_id"), "thumb": p.get("_thumb") or "",
+                            })
+                        elif ptype in ("image_url", "text") and p.get("_kind") in ("vision", "modlens"):
+                            # 视觉/ModLens part：历史里作为缩略图附件还原，不当作用户原话
+                            files.append({
+                                "name": p.get("_name") or "图片",
+                                "file_id": p.get("_kind", ""),
+                                "thumb": p.get("_thumb") or "",
+                                "kind": p.get("_kind", ""),
+                            })
+                        elif ptype == "text":
+                            # 跳过 ModLens 证据正文（_kind=modlens），它已归入附件展示
+                            text_parts.append(str(p.get("text") or ""))
+                    content = "\n".join(text_parts)
                 msgs.append({
                     "role": "user", "content": content or "", "files": files,
                     "quotes": m.get("_quotes") or [], "index": idx,
@@ -442,6 +539,12 @@ class WebChatView(ctk.CTkFrame):
                     footer = usage.summary()
                     cost = f"≈ {_money(usage.cost(model).cny(cny_rate))}"
                 mid = "h" + str(idx)
+                visitors = []
+                for item in (m.get("_visers") or []):
+                    try:
+                        visitors.append(pyexec.revive_interactive(item))
+                    except Exception:  # noqa: BLE001
+                        visitors.append(dict(item or {}))
                 msgs.append(
                     {
                         "role": "assistant",
@@ -455,6 +558,8 @@ class WebChatView(ctk.CTkFrame):
                         "footer": footer,
                         "cost": cost,
                         "index": idx,
+                        "plots": m.get("_plots") or [],
+                        "visers": visitors,
                     }
                 )
                 block = WebAssistantBlock(self, mid, model)
